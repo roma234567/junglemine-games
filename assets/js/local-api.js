@@ -184,9 +184,23 @@
         } catch (e) { /* storage unavailable — use memory */ }
         return normalize(mem, Date.now());
     }
+    var saveHooks = [];
+    var resetHooks = [];
     function save(s) {
+        s.savedAt = Date.now();
         mem = s;
         try { if (typeof localStorage !== 'undefined') localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* ignore */ }
+        for (var i = 0; i < saveHooks.length; i++) {
+            try { saveHooks[i](s); } catch (e) { /* ignore */ }
+        }
+    }
+    // Replace the state with an externally stored one (cloud sync); does not fire save hooks.
+    function setState(raw) {
+        var s = normalize(raw, Date.now());
+        mem = s;
+        try { if (typeof localStorage !== 'undefined') localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* ignore */ }
+        syncDomBalance(s);
+        return s;
     }
     function newId(s) { return s.nextId++; }
     function trimMap(map, max) {
@@ -1540,6 +1554,9 @@
     function resetAll() {
         mem = null;
         try { if (typeof localStorage !== 'undefined') localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
+        for (var i = 0; i < resetHooks.length; i++) {
+            try { resetHooks[i](); } catch (e) { /* ignore */ }
+        }
     }
     function domTick() {
         if (!doc) return;
@@ -1589,6 +1606,9 @@
         handle: handle,
         load: load,
         save: save,
+        setState: setState,
+        onSave: function (fn) { if (typeof fn === 'function') saveHooks.push(fn); },
+        onReset: function (fn) { if (typeof fn === 'function') resetHooks.push(fn); },
         reset: resetAll,
         fakeResponse: fakeResponse,
         parseBody: parseBody,
