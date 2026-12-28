@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JungleMine | Краш</title>
+    <meta name="theme-color" content="#0f1117">
+    <link rel="icon" href="../assets/img/mc/sapphire.png" type="image/png">
+    <link rel="stylesheet" href="../assets/css/fonts.css">
+    <link rel="stylesheet" href="../assets/css/style.css">
+    <link rel="stylesheet" href="../assets/css/wheel.css">
+    <link rel="stylesheet" href="../assets/css/games.css">
+    <link rel="stylesheet" href="../assets/css/clone.css">
+    <script src="../assets/js/local-api.js"></script>
+</head>
+<body>
+<header class="cl-header">
+    <a class="cl-logo" href="../index.html" aria-label="JungleMine"><img src="../assets/img/logo.webp" alt="JungleMine"></a>
+    <div class="cl-head-right">
+        <div class="cl-bal" title="Баланс сапфиров"><small>Баланс</small><b><span id="whBal" class="cl-bal-num">3 000</span><img src="../assets/img/mc/sapphire.png" alt="сапфиров"></b></div>
+        <button type="button" class="cl-topup-btn" data-credit title="Взять кредит в банке">Кредит</button>
+    </div>
+</header>
+<main class="wh-page">
+        <div class="wh-top">
+        <div>
+            <h1>Краш</h1>
+            <p>Ракета взлетает, и множитель растёт. Заберите сапфиры до взрыва: раунд общий для всех.</p>
+        </div>
+            </div>
+        <nav class="gm-tabs" aria-label="Игры">
+        <a href="wheel.html"><img src="../assets/img/mc/wheel.svg" alt="">Колесо</a>
+        <a href="crash.html" aria-current="page"><img src="../assets/img/mc/rocket.png" alt="">Краш</a>
+        <a href="mines.html"><img src="../assets/img/mc/tnt.png" alt="">Мины</a>
+        <a href="plinko.html"><img src="../assets/img/mc/slime_ball.png" alt="">Плинко</a>
+        <a href="slots.html"><img src="../assets/img/mc/diamond.png" alt="">Слоты</a>
+        <a href="race.html"><img src="../assets/img/mc/saddle.png" alt="">Скачки</a>
+        </nav>
+        <div class="cr-top"><div class="cr-hist" id="crHist" aria-label="Прошлые раунды"></div><button type="button" class="wh-sound" id="whSound" aria-pressed="true" aria-label="Звук" title="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path class="on" d="M16 8.5a5 5 0 0 1 0 7M18.7 6a9 9 0 0 1 0 12"/><path class="off" d="M16.5 9.5l5 5m0-5l-5 5"/></svg></button></div>
+    <div class="wh-grid cr-grid">
+        <section class="wh-card wh-stage cr-stage">
+            <div class="cr-plot" id="crPlot">
+                <canvas id="crCanvas" aria-hidden="true"></canvas>
+                <div class="cr-mid"><b id="crMult">×1.00</b><small id="crSub">Готовим раунд…</small></div>
+            </div>
+            <p class="wh-msg" id="whMsg" role="status">Сделайте ставку до взлёта</p>
+        </section>
+        <div class="wh-side">
+            <section class="wh-card">
+                <label class="wh-label" for="whBet">Ставка</label>
+    <div class="wh-bet">
+        <button type="button" data-step="-1" aria-label="Меньше">−</button>
+        <input id="whBet" inputmode="numeric" autocomplete="off" maxlength="9" value="250">
+        <button type="button" data-step="1" aria-label="Больше">+</button>
+    </div>
+    <div class="wh-quick"><button type="button" data-set="min">Мин</button><button type="button" data-set="half">½</button><button type="button" data-set="double">×2</button><button type="button" data-set="max">Макс</button></div>
+                <label class="wh-label" for="crAuto">Автовывод <small>необязательно</small></label>
+                <div class="cr-auto"><span>×</span><input id="crAuto" inputmode="decimal" autocomplete="off" maxlength="6" placeholder="например 2"></div>
+                <button type="button" class="wh-go" id="whGo">Поставить <span id="whCost">250</span></button>
+                            </section>
+                <section class="wh-card wh-last" id="whLast" hidden>
+        <b class="wh-label">Ваши последние игры</b>
+        <div id="whHist"></div>
+    </section>
+        </div>
+        <section class="wh-card cr-list">
+            <div class="cr-head"><b>Игроки раунда <span id="crCount">0</span></b><em><span id="crSum">0</span><img src="../assets/img/mc/sapphire.png" alt="сапфиров"></em></div>
+            <div id="crPlayers"><p>В этом раунде пока никто не поставил</p></div>
+        </section>
+    </div>
+    <b id="whPool" hidden>0</b>
+
+    <script>window.JMGame = {"game":"crash","min":250,"max":1000000,"csrf":null,"alive":true,"cap":2500,"growth":0.08};</script>
+    <script src="../assets/js/games.js" defer></script>
+    <script src="../assets/js/crash.js" defer></script>
+</main>
+</body>
+</html>

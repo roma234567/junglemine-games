@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JungleMine | Слоты</title>
+    <meta name="theme-color" content="#0f1117">
+    <link rel="icon" href="../assets/img/mc/sapphire.png" type="image/png">
+    <link rel="stylesheet" href="../assets/css/fonts.css">
+    <link rel="stylesheet" href="../assets/css/style.css">
+    <link rel="stylesheet" href="../assets/css/wheel.css">
+    <link rel="stylesheet" href="../assets/css/games.css">
+    <link rel="stylesheet" href="../assets/css/clone.css">
+    <script src="../assets/js/local-api.js"></script>
+</head>
+<body>
+<header class="cl-header">
+    <a class="cl-logo" href="../index.html" aria-label="JungleMine"><img src="../assets/img/logo.webp" alt="JungleMine"></a>
+    <div class="cl-head-right">
+        <div class="cl-bal" title="Баланс сапфиров"><small>Баланс</small><b><span id="whBal" class="cl-bal-num">3 000</span><img src="../assets/img/mc/sapphire.png" alt="сапфиров"></b></div>
+        <button type="button" class="cl-topup-btn" data-credit title="Взять кредит в банке">Кредит</button>
+    </div>
+</header>
+<main class="wh-page">
+        <div class="wh-top">
+        <div>
+            <h1>Слоты</h1>
+            <p>Крутите три барабана. Считается средний ряд: два одинаковых уже приз, три одинаковых крупный.</p>
+        </div>
+            </div>
+        <nav class="gm-tabs" aria-label="Игры">
+        <a href="wheel.html"><img src="../assets/img/mc/wheel.svg" alt="">Колесо</a>
+        <a href="crash.html"><img src="../assets/img/mc/rocket.png" alt="">Краш</a>
+        <a href="mines.html"><img src="../assets/img/mc/tnt.png" alt="">Мины</a>
+        <a href="plinko.html"><img src="../assets/img/mc/slime_ball.png" alt="">Плинко</a>
+        <a href="slots.html" aria-current="page"><img src="../assets/img/mc/diamond.png" alt="">Слоты</a>
+        <a href="race.html"><img src="../assets/img/mc/saddle.png" alt="">Скачки</a>
+        </nav>
+        <div class="wh-grid">
+        <section class="wh-card wh-stage sm-stage">
+            <button type="button" class="wh-sound" id="whSound" aria-pressed="true" aria-label="Звук" title="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path class="on" d="M16 8.5a5 5 0 0 1 0 7M18.7 6a9 9 0 0 1 0 12"/><path class="off" d="M16.5 9.5l5 5m0-5l-5 5"/></svg></button>
+            <div class="sm-box" id="smBox"><canvas id="smCanvas" aria-hidden="true"></canvas></div>
+            <p class="wh-msg" id="whMsg" role="status">Выберите ставку и крутите</p>
+            <div class="sm-pay" id="smPay">
+                <div data-n="5"><img src="../assets/img/mc/nether_star.png" alt="Звезда Незера"><span>2 шт. <b>×5.3</b></span><span>3 шт. <b>×50</b></span></div>
+                <div data-n="4"><img src="../assets/img/mc/diamond.png" alt="Алмаз"><span>2 шт. <b>×3.3</b></span><span>3 шт. <b>×33</b></span></div>
+                <div data-n="3"><img src="../assets/img/mc/sapphire.png" alt="Изумруд"><span>2 шт. <b>×2.1</b></span><span>3 шт. <b>×16</b></span></div>
+                <div data-n="2"><img src="../assets/img/mc/gold_ingot.png" alt="Золото"><span>2 шт. <b>×1.35</b></span><span>3 шт. <b>×9.4</b></span></div>
+                <div data-n="1"><img src="../assets/img/mc/iron_ingot.png" alt="Железо"><span>2 шт. <b>×0.9</b></span><span>3 шт. <b>×5.3</b></span></div>
+            </div>
+        </section>
+        <div class="wh-side">
+            <section class="wh-card">
+                <label class="wh-label" for="whBet">Ставка</label>
+    <div class="wh-bet">
+        <button type="button" data-step="-1" aria-label="Меньше">−</button>
+        <input id="whBet" inputmode="numeric" autocomplete="off" maxlength="9" value="250">
+        <button type="button" data-step="1" aria-label="Больше">+</button>
+    </div>
+    <div class="wh-quick"><button type="button" data-set="min">Мин</button><button type="button" data-set="half">½</button><button type="button" data-set="double">×2</button><button type="button" data-set="max">Макс</button></div>
+                <button type="button" class="wh-go" id="whGo">Крутить за <span id="whCost">250</span></button>
+                            </section>
+                <section class="wh-card wh-last" id="whLast" hidden>
+        <b class="wh-label">Ваши последние игры</b>
+        <div id="whHist"></div>
+    </section>
+        </div>
+    </div>
+
+    <script>window.JMGame = {"game":"slots","min":250,"max":1000000,"csrf":null,"alive":true,"symbols":["tnt","iron_ingot","gold_ingot","sapphire","diamond","nether_star"],"chance":[0.2,0.24,0.2,0.16,0.12,0.08]};</script>
+    <script src="../assets/js/games.js" defer></script>
+    <script src="../assets/js/slots.js" defer></script>
+</main>
+</body>
+</html>

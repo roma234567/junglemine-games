@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JungleMine | Игры</title>
+    <meta name="theme-color" content="#0f1117">
+    <link rel="icon" href="assets/img/mc/sapphire.png" type="image/png">
+    <link rel="stylesheet" href="assets/css/fonts.css">
+    <link rel="stylesheet" href="assets/css/style.css">
+    <link rel="stylesheet" href="assets/css/wheel.css">
+    <link rel="stylesheet" href="assets/css/games.css">
+    <link rel="stylesheet" href="assets/css/clone.css">
+    <script src="assets/js/local-api.js"></script>
+</head>
+<body>
+<header class="cl-header">
+    <a class="cl-logo" href="index.html" aria-label="JungleMine"><img src="assets/img/logo.webp" alt="JungleMine"></a>
+    <div class="cl-head-right">
+        <div class="cl-bal" title="Баланс сапфиров"><small>Баланс</small><b><span class="cl-bal-num">3 000</span><img src="assets/img/mc/sapphire.png" alt="сапфиров"></b></div>
+        <button type="button" class="cl-topup-btn" data-credit title="Взять кредит в банке">Кредит</button>
+    </div>
+</header>
+<main class="wh-page">
+    <div class="wh-top">
+        <div>
+            <h1>Игры</h1>
+            <p>Ставки в сапфирах с вашего баланса на сервере. Всё проигранное уходит в пул и раздаётся игрокам онлайн.</p>
+        </div>
+    </div>
+    <div class="gm-cards">
+        <a class="gm-card gm-wheel" href="games/wheel.html">
+            <span class="gm-art" aria-hidden="true"><i class="gm-disc"></i><i class="gm-pin"></i></span>
+            <span class="gm-body"><b>Колесо фортуны</b><span>Одна ставка, один оборот. Сектор решает, сколько вернётся.</span><em>До ×50</em></span>
+        </a>
+        <a class="gm-card gm-crash" href="games/crash.html">
+            <span class="gm-art" aria-hidden="true"><svg viewBox="0 0 300 150" preserveAspectRatio="none"><path class="f" d="M0 140C120 136 200 110 252 42V150H0Z"/><path class="l" d="M0 140C120 136 200 110 252 42"/></svg><img src="assets/img/mc/rocket.png" alt=""></span>
+            <span class="gm-body"><b>Краш</b><span>Ракета летит, множитель растёт. Успейте забрать до взрыва.</span><em>До ×25</em></span>
+        </a>
+        <a class="gm-card gm-mines" href="games/mines.html">
+            <span class="gm-art" aria-hidden="true"><i class=""></i><i class="gem"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class="gem"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class="tnt"></i><i class=""></i></span>
+            <span class="gm-body"><b>Мины</b><span>Клетка за клеткой вниз по полю. Остановиться можно в любой момент.</span><em>До ×20</em></span>
+        </a>
+        <a class="gm-card gm-plinko" href="games/plinko.html">
+            <span class="gm-art" aria-hidden="true"><img src="assets/img/mc/slime_ball.png" alt=""><i class="gm-pins"></i><u><i></i><i></i><i></i><i></i><i></i></u></span>
+            <span class="gm-body"><b>Плинко</b><span>Шарик слизи скачет по колышкам и падает в лунку с множителем.</span><em>До ×15</em></span>
+        </a>
+        <a class="gm-card gm-slots" href="games/slots.html">
+            <span class="gm-art" aria-hidden="true"><i style="--s:url(../img/mc/diamond.png)"></i><i style="--s:url(../img/mc/nether_star.png)"></i><i style="--s:url(../img/mc/diamond.png)"></i></span>
+            <span class="gm-body"><b>Слоты</b><span>Три барабана. Два одинаковых символа уже приз, три одинаковых крупный.</span><em>До ×50</em></span>
+        </a>
+        <a class="gm-card gm-race" href="games/race.html">
+            <span class="gm-art" aria-hidden="true"><span><i class="rc-mob horse"></i></span><span><i class="rc-mob pig"></i></span><span><i class="rc-mob chicken"></i></span></span>
+            <span class="gm-body"><b>Скачки мобов</b><span>Пять мобов, один забег для всех. Поставьте на того, кто придёт первым.</span><em>Забег каждую минуту</em></span>
+        </a>
+    </div>
+</main>
+</body>
+</html>
