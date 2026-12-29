@@ -303,6 +303,7 @@
             renderAuthModal();
         }
         if (lsGet(DIRTY_KEY)) scheduleSync(250);
+        if (isSaved()) verifyAdmin();
     }
     function scheduleBootRetry() {
         if (retryTimer) return;
@@ -408,6 +409,247 @@
     }
 
     /* ------------------------------------------------------------------ *
+     *  Admin panel + promo codes
+     *  The admin button is shown only for the admin e-mail; every right is
+     *  enforced on the server (SECURITY DEFINER RPCs check is_admin()).
+     * ------------------------------------------------------------------ */
+
+    var ADMIN_EMAIL = 'dastatromashka@gmail.com';
+    var promoUi = { busy: false };
+    var adminUi = {
+        tab: 'promo',
+        msg: '', msgKind: '',
+        players: null, promos: null,
+        playerQuery: '',
+        busy: false, opening: false,
+        verified: false, verifiedFor: ''
+    };
+    var ERR_RU = {
+        forbidden: 'Нет доступа: это действие только для администратора.',
+        account_required: 'Промокоды доступны только для зарегистрированных аккаунтов.',
+        auth_required: 'Войдите в аккаунт.',
+        no_session: 'Войдите в аккаунт.',
+        promo_not_found: 'Промокод не найден. Проверьте код.',
+        promo_inactive: 'Промокод отключён.',
+        promo_expired: 'Срок действия промокода истёк.',
+        promo_exhausted: 'Промокод уже закончился.',
+        promo_used: 'Вы уже активировали этот промокод.',
+        promo_bad_code: 'Код должен быть от 3 до 32 символов: буквы, цифры, _ и -.',
+        promo_empty: 'Укажите сапфиры или удачу.',
+        promo_bad_amount: 'Некорректное количество сапфиров.',
+        promo_bad_luck: 'Удача должна быть от 0 до 1000.',
+        promo_bad_uses: 'Лимит активаций — от 1 до 1 000 000.',
+        promo_bad_expires: 'Срок действия должен быть в будущем.',
+        promo_exists: 'Такой промокод уже существует.',
+        player_not_found: 'Игрок не найден — возможно, аккаунт уже удалён.',
+        cannot_delete_self: 'Нельзя удалить собственный аккаунт.'
+    };
+
+    function isAdminEmail() {
+        var s = curSession();
+        return !!(s && s.user && !s.user.is_anonymous && s.user.email &&
+            String(s.user.email).toLowerCase() === ADMIN_EMAIL);
+    }
+    // The button in the account window is shown for the admin e-mail right away;
+    // for any other server-confirmed admin (admin_users) it appears after is_admin().
+    function showAdminBtn() {
+        if (!isSaved()) return false;
+        if (isAdminEmail()) return true;
+        var s = curSession();
+        var em = s && s.user && s.user.email ? String(s.user.email).toLowerCase() : '';
+        return !!(adminUi.verified && em && adminUi.verifiedFor === em);
+    }
+    function verifyAdmin() {
+        if (!isSaved()) return;
+        var s = curSession();
+        var em = s && s.user && s.user.email ? String(s.user.email).toLowerCase() : '';
+        if (!em || adminUi.verifiedFor === em || adminUi.verifiedFor === ('*' + em)) return;
+        rpc('is_admin', {}).then(function (ok) {
+            adminUi.verified = ok === true;
+            adminUi.verifiedFor = ok === true ? em : ('*' + em);
+            if (!ok) return;
+            if (isAuthOpen() && isSaved() && authUi.view !== 'done' && !authUi.busy) {
+                var body = doc ? doc.querySelector('.cl-auth-profile') : null;
+                if (body && !body.querySelector('[data-admin-open]')) renderAuthModal();
+            }
+        }, function () {
+            adminUi.verifiedFor = '';
+        });
+    }
+    function escH(v) {
+        return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+            return c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;';
+        });
+    }
+    function fmtInt(n) {
+        return String(Math.floor(+n || 0)).replace(/\B(?=(\d{3})+$)/g, ' ');
+    }
+    function fmtLuck(v) {
+        var x = Math.round((+v || 0) * 10) / 10;
+        return (x > 0 ? '+' : '') + x;
+    }
+    function fmtAgo(iso) {
+        var t = iso ? Date.parse(iso) : 0;
+        if (!t || !isFinite(t)) return 'давно';
+        var sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+        if (sec < 20) return 'только что';
+        if (sec < 60) return sec + ' с назад';
+        var m = Math.floor(sec / 60);
+        if (m < 60) return m + ' мин назад';
+        var h = Math.floor(m / 60);
+        if (h < 24) return h + ' ч назад';
+        return Math.floor(h / 24) + ' дн назад';
+    }
+    function fmtDate(iso) {
+        var t = iso ? Date.parse(iso) : 0;
+        if (!t || !isFinite(t)) return '';
+        var d = new Date(t);
+        function p2(x) { return (x < 10 ? '0' : '') + x; }
+        return p2(d.getDate()) + '.' + p2(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+    }
+    function rpc(fn, args) {
+        return rest('POST', '/rpc/' + fn, args || {}).then(function (res) {
+            if (res.ok) return res.data;
+            var e = errInfo(res);
+            if (res.data && (res.data.message || res.data.msg)) e.msg = res.data.message || res.data.msg;
+            throw e;
+        });
+    }
+    function rpcErrText(err) {
+        var raw = String((err && err.msg) || '');
+        var first = raw.split('\n')[0].trim().toLowerCase();
+        if (ERR_RU[first]) return ERR_RU[first];
+        var code = String((err && err.code) || '').toLowerCase();
+        if (code === 'no_session' || code === 'auth_required') return ERR_RU.auth_required;
+        if (code === 'network' || (err && err.status === 0)) return 'Нет соединения с сервером. Проверьте интернет.';
+        if (code === '42501') return ERR_RU.forbidden;
+        return 'Не получилось: ' + (raw ? raw.split('\n')[0] : 'попробуйте ещё раз');
+    }
+    function toast(text, kind) {
+        if (!doc || !doc.body) return;
+        var wrap = byId('clToasts');
+        if (!wrap) {
+            wrap = doc.createElement('div');
+            wrap.id = 'clToasts';
+            wrap.className = 'cl-toasts';
+            doc.body.appendChild(wrap);
+        }
+        var el = doc.createElement('div');
+        el.className = 'cl-toast ' + (kind || 'info');
+        el.textContent = text;
+        el.addEventListener('click', function () { if (el.parentNode) el.parentNode.removeChild(el); });
+        wrap.appendChild(el);
+        W.setTimeout(function () {
+            el.classList.add('out');
+            W.setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 450);
+        }, 6000);
+    }
+
+    function promoMsg(text, kind) {
+        var el = byId('clPromoMsg');
+        if (!el) return;
+        if (!text) { el.hidden = true; el.textContent = ''; return; }
+        el.textContent = text;
+        el.className = 'cl-promo-msg' + (kind === 'bad' ? ' bad' : (kind === 'ok' ? ' ok' : ''));
+        el.hidden = false;
+    }
+    function promoSetBusy(b) {
+        var btn = byId('clPromoBtn'), inp = byId('clPromoInput');
+        if (btn) { btn.disabled = b; btn.textContent = b ? 'Активируем…' : 'Активировать'; }
+        if (inp) inp.disabled = b;
+    }
+    function redeemPromo() {
+        if (!doc || promoUi.busy) return;
+        var inp = byId('clPromoInput');
+        var code = String((inp && inp.value) || '').trim().toUpperCase().replace(/\s+/g, '');
+        promoMsg('', '');
+        if (!code) { promoMsg('Введите промокод.', 'bad'); if (inp) { try { inp.focus(); } catch (e) { /* ignore */ } } return; }
+        if (!/^[A-Z0-9_-]{3,32}$/.test(code)) { promoMsg('Код: 3–32 символа, буквы, цифры, _ и -.', 'bad'); return; }
+        if (!isSaved()) { promoMsg('Промокоды доступны только для зарегистрированных аккаунтов.', 'bad'); return; }
+        promoUi.busy = true;
+        promoSetBusy(true);
+        rpc('redeem_promo', { p_code: code }).then(function (data) {
+            promoUi.busy = false;
+            promoSetBusy(false);
+            data = data || {};
+            var addS = Math.max(0, Math.floor(+data.sapphires || 0));
+            var addL = Math.max(0, Math.min(1000, +data.luck || 0));
+            var st = C.load();
+            if (addS > 0) st.balance = Math.max(0, Math.floor((+st.balance || 0) + addS));
+            if (addL > 0) st.luck = Math.max(0, Math.min(1000, Math.round(((+st.luck || 0) + addL) * 10) / 10));
+            C.setState(st);
+            C.save(st);
+            var parts = [];
+            if (addS > 0) parts.push('+' + fmtInt(addS) + ' сапфиров');
+            if (addL > 0) parts.push('+' + addL + ' удачи');
+            var text = 'Промокод ' + (data.code || code) + ' активирован: ' + (parts.join(', ') || 'награда получена') + '.';
+            if (inp) inp.value = '';
+            promoMsg(text, 'ok');
+            toast(text, 'good');
+            if (lsGet(DIRTY_KEY)) scheduleSync(250);
+        }, function (err) {
+            promoUi.busy = false;
+            promoSetBusy(false);
+            promoMsg(rpcErrText(err), 'bad');
+        });
+    }
+
+    function parseLuckInput(v) {
+        var s = String(v == null ? '' : v).trim().replace(',', '.');
+        if (!s) return null;
+        var n = Number(s);
+        if (!isFinite(n) || n < 0 || n > 1000) return null;
+        return Math.round(n * 10) / 10;
+    }
+    function parseAmount(v) {
+        var s = String(v == null ? '' : v).trim().replace(/[\s\u00a0]/g, '').replace(',', '.');
+        if (!s) return null;
+        var n = Number(s);
+        if (!isFinite(n)) return null;
+        n = Math.floor(n);
+        if (n <= 0 || n > 1000000000) return null;
+        return n;
+    }
+    function flushLocalState() {
+        if (!lsGet(DIRTY_KEY)) return Promise.resolve();
+        var st = C.load();
+        return pushState(st, false).then(function (ok) { if (ok) clearDirtyIf(String(st.savedAt || '')); });
+    }
+    // Apply a change to the admin's own cloud state, pull it back and reload so
+    // the game scripts pick up the new balance / luck / credit values.
+    function adminSelfPatch(patch) {
+        var s = curSession();
+        if (!s || !s.user || !s.user.id) { toast('Войдите в аккаунт.', 'bad'); return; }
+        if (adminUi.busy) return;
+        adminUi.busy = true;
+        setAdminMsg('Применяем…', 'good');
+        var uid = s.user.id;
+        flushLocalState().then(function () {
+            return fetchRow();
+        }).then(function (row) {
+            var st = (row && row.state && typeof row.state === 'object') ? row.state : C.load();
+            var args = { p_id: uid };
+            if (patch.addBalance != null) args.p_balance = Math.max(0, Math.floor((+st.balance || 0) + patch.addBalance));
+            if (patch.setBalance != null) args.p_balance = Math.max(0, Math.floor(patch.setBalance));
+            if (patch.luck != null) args.p_luck = Math.max(0, Math.min(1000, +patch.luck || 0));
+            if (patch.clearCredit) args.p_clear_credit = true;
+            if (patch.resetRating) args.p_reset_rating = true;
+            return rpc('admin_patch_player', args);
+        }).then(function () {
+            return fetchRow();
+        }).then(function (row) {
+            var remote = row && row.state && typeof row.state === 'object' ? row.state : null;
+            adminUi.busy = false;
+            if (remote) { C.setState(remote); lsDel(DIRTY_KEY); }
+            toast('Готово! Перезагружаем страницу…', 'good');
+            W.setTimeout(function () { try { W.location.reload(); } catch (e) { /* ignore */ } }, 350);
+        }, function (err) {
+            adminUi.busy = false;
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
+
+    /* ------------------------------------------------------------------ *
      *  UI
      * ------------------------------------------------------------------ */
 
@@ -417,6 +659,7 @@
     var ICO_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="m4 4 16 16"/></svg>';
     var ICO_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
     var ICO_CLOUD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1 .5 8H7Z"/><path d="m9 13.5 2 2 4-4"/></svg>';
+    var ICO_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z"/></svg>';
 
     var authUi = {
         tab: 'register',
@@ -456,6 +699,7 @@
             right.appendChild(b);
         }
         injectAuthModal();
+        injectAdminModal();
         updateAuthBtn();
     }
     function injectAuthModal() {
@@ -501,12 +745,27 @@
                 }
                 return;
             }
+            if (t.closest('[data-promo-redeem]')) {
+                redeemPromo();
+                return;
+            }
+            if (t.closest('[data-admin-open]')) {
+                openAdminModal();
+                return;
+            }
             if (t.closest('[data-auth-logout]')) {
                 if (authUi.busy) return;
                 if (W.confirm && !W.confirm('Выйти из аккаунта? Гостевой прогресс на этом устройстве начнётся заново.')) return;
                 authUi.busy = true;
                 doLogout();
                 return;
+            }
+        });
+        m.addEventListener('keydown', function (e) {
+            var t = e.target;
+            if (t && t.id === 'clPromoInput' && (e.key === 'Enter' || e.keyCode === 13)) {
+                e.preventDefault();
+                redeemPromo();
             }
         });
         m.addEventListener('submit', function (e) {
@@ -599,12 +858,21 @@
     function profileHtml() {
         var s = curSession();
         var ch = s && s.user.email ? s.user.email.charAt(0).toUpperCase() : '?';
+        var admin = showAdminBtn();
         return '<div class="cl-auth-profile">' +
             '<div class="cl-auth-ava">' + ch + '</div>' +
             '<div class="cl-auth-badge ok"><i></i>Аккаунт сохранён</div>' +
             '<span class="cl-modal-title" id="clAuthTitle">Личный кабинет</span>' +
             '<p class="cl-modal-sub">Вы вошли как <b id="clAuthEmail" class="cl-auth-email"></b></p>' +
             '<div class="cl-auth-cloud">' + ICO_CLOUD + '<span>Баланс, кредиты и история игр синхронизируются с облаком и доступны с любого устройства.</span></div>' +
+            '<div class="cl-promo" id="clPromoBox">' +
+                '<div class="cl-promo-row">' +
+                    '<input class="cl-auth-input cl-promo-input" id="clPromoInput" type="text" placeholder="Промокод" maxlength="32" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Промокод">' +
+                    '<button type="button" class="cl-promo-btn" id="clPromoBtn" data-promo-redeem>Активировать</button>' +
+                '</div>' +
+                '<p class="cl-promo-msg" id="clPromoMsg" hidden></p>' +
+            '</div>' +
+            (admin ? '<button type="button" class="cl-admin-open" data-admin-open>' + ICO_GEAR + '<span>Админ-панель</span></button>' : '') +
             '<button type="button" class="cl-auth-submit" data-auth-close>Продолжить игру</button>' +
             '<button type="button" class="cl-auth-logout" data-auth-logout>Выйти из аккаунта</button>' +
         '</div>';
@@ -659,6 +927,7 @@
         if (m) m.hidden = false;
         doc.body.classList.add('cl-modal-open');
         focusFirst();
+        if (isSaved()) verifyAdmin();
     }
     function closeAuthModal() {
         var m = byId('clAuth');
@@ -668,8 +937,8 @@
             return;
         }
         m.hidden = true;
-        var credit = byId('clCredit');
-        if (!credit || credit.hidden) doc.body.classList.remove('cl-modal-open');
+        var credit = byId('clCredit'), admin = byId('clAdmin');
+        if ((!credit || credit.hidden) && (!admin || admin.hidden)) doc.body.classList.remove('cl-modal-open');
         var btn = byId('clAuthBtn');
         if (btn && btn.focus) { try { btn.focus(); } catch (e) { /* ignore */ } }
     }
@@ -775,6 +1044,469 @@
         });
     }
 
+    /* ---------------------------- Admin UI ---------------------------- */
+
+    function injectAdminModal() {
+        if (!doc || byId('clAdmin')) return;
+        var wrap = doc.createElement('div');
+        wrap.innerHTML =
+            '<div class="cl-modal" id="clAdmin" hidden>' +
+                '<div class="cl-modal-bg" data-admin-close></div>' +
+                '<div class="cl-modal-box cl-admin-box" role="dialog" aria-modal="true" aria-labelledby="clAdminTitle">' +
+                    '<button type="button" class="cl-modal-x" data-admin-close aria-label="Закрыть">×</button>' +
+                    '<div id="clAdminBody"></div>' +
+                '</div>' +
+            '</div>';
+        doc.body.appendChild(wrap.firstChild);
+        var m = byId('clAdmin');
+        m.addEventListener('click', onAdminClick);
+        m.addEventListener('submit', onAdminSubmit);
+        m.addEventListener('input', function (e) {
+            var t = e.target;
+            if (t && t.id === 'clAdminPlayerSearch') {
+                adminUi.playerQuery = t.value || '';
+                filterPlayersDom();
+            }
+        });
+    }
+    function isAdminOpen() { var m = byId('clAdmin'); return !!(m && !m.hidden); }
+    function setAdminMsg(text, kind) {
+        adminUi.msg = text || '';
+        adminUi.msgKind = kind || '';
+        var el = byId('clAdminMsg');
+        if (!el) return;
+        if (kind === 'bad') el.classList.add('bad'); else el.classList.remove('bad');
+        el.textContent = adminUi.msg;
+        el.hidden = !adminUi.msg;
+    }
+    function adminHeaderHtml() {
+        var s = curSession();
+        var em = s && s.user && s.user.email ? s.user.email : '';
+        return '<div class="cl-admin-head">' +
+                '<div class="cl-admin-badge"><i></i>Администратор</div>' +
+                '<span class="cl-modal-title" id="clAdminTitle">Админ-панель</span>' +
+                '<p class="cl-modal-sub">Вы вошли как <b>' + escH(em) + '</b>. Права проверяются на сервере при каждом действии.</p>' +
+            '</div>' +
+            '<div class="cl-admin-tabs" role="tablist">' +
+                '<button type="button" role="tab" data-admin-tab="promo" class="' + (adminUi.tab === 'promo' ? 'on' : '') + '">Промокоды</button>' +
+                '<button type="button" role="tab" data-admin-tab="players" class="' + (adminUi.tab === 'players' ? 'on' : '') + '">Игроки</button>' +
+                '<button type="button" role="tab" data-admin-tab="self" class="' + (adminUi.tab === 'self' ? 'on' : '') + '">Подкрутка</button>' +
+            '</div>' +
+            '<div class="cl-admin-msg' + (adminUi.msgKind === 'bad' ? ' bad' : '') + '" id="clAdminMsg"' + (adminUi.msg ? '' : ' hidden') + '>' + escH(adminUi.msg) + '</div>';
+    }
+    function renderAdminModal() {
+        var body = byId('clAdminBody');
+        if (!body) return;
+        var inner;
+        if (adminUi.tab === 'players') inner = playersTabHtml();
+        else if (adminUi.tab === 'self') inner = selfTabHtml();
+        else inner = promoTabHtml();
+        body.innerHTML = adminHeaderHtml() + '<div class="cl-admin-tabbody">' + inner + '</div>';
+    }
+
+    function promoTabHtml() {
+        return '<form class="cl-admin-form" id="clAdminPromoForm" novalidate>' +
+                '<div class="cl-admin-grid">' +
+                    '<label class="cl-auth-field cl-admin-span2"><span>Код</span>' +
+                        '<input class="cl-auth-input" name="code" maxlength="32" placeholder="Автоматически" autocapitalize="characters" autocomplete="off" spellcheck="false">' +
+                    '</label>' +
+                    '<label class="cl-auth-field"><span>Сапфиры</span>' +
+                        '<input class="cl-auth-input" name="sapphires" type="number" inputmode="numeric" min="0" step="1" placeholder="0">' +
+                    '</label>' +
+                    '<label class="cl-auth-field"><span>Удача (0–1000)</span>' +
+                        '<input class="cl-auth-input" name="luck" type="number" inputmode="decimal" min="0" max="1000" step="10" placeholder="0">' +
+                    '</label>' +
+                    '<label class="cl-auth-field"><span>Активаций</span>' +
+                        '<input class="cl-auth-input" name="uses" type="number" inputmode="numeric" min="1" step="1" placeholder="без лимита">' +
+                    '</label>' +
+                    '<label class="cl-auth-field"><span>Срок, часов</span>' +
+                        '<input class="cl-auth-input" name="hours" type="number" inputmode="decimal" min="1" step="1" placeholder="бессрочно">' +
+                    '</label>' +
+                '</div>' +
+                '<button type="submit" class="cl-auth-submit cl-admin-submit" id="clAdminPromoSubmit">Создать промокод</button>' +
+            '</form>' +
+            '<div class="cl-admin-section-title">Выданные промокоды</div>' +
+            '<div id="clAdminPromoList" class="cl-admin-list">' + promoListHtml() + '</div>';
+    }
+    function promoListHtml() {
+        var list = adminUi.promos;
+        if (!list) return '<p class="cl-admin-note">Загружаем…</p>';
+        if (!list.length) return '<p class="cl-admin-note">Промокодов пока нет. Создайте первый — игроки смогут активировать его в личном кабинете.</p>';
+        return list.map(promoCardHtml).join('');
+    }
+    function promoCardHtml(p) {
+        var parts = [];
+        if (+p.sapphires > 0) parts.push(fmtInt(p.sapphires) + ' сапфиров');
+        if (+p.luck > 0) parts.push('+' + p.luck + ' удачи');
+        var useTxt = (p.max_uses == null)
+            ? ('активаций: ' + fmtInt(p.redeemed))
+            : ('использовано ' + fmtInt(p.redeemed) + ' из ' + fmtInt(p.max_uses));
+        var st = 'ok', stTxt = 'активен';
+        if (!p.active) { st = 'off'; stTxt = 'выключен'; }
+        else if (p.expires_at && Date.parse(p.expires_at) < Date.now()) { st = 'off'; stTxt = 'истёк'; }
+        else if (p.uses_left != null && +p.uses_left <= 0) { st = 'off'; stTxt = 'закончился'; }
+        return '<div class="cl-admin-card">' +
+            '<div class="cl-admin-card-top"><b class="cl-promo-code">' + escH(p.code) + '</b><i class="cl-admin-chip ' + st + '">' + stTxt + '</i></div>' +
+            '<div class="cl-admin-card-meta">' + escH(parts.join(' · ') || '—') + ' · ' + useTxt + (p.expires_at ? ' · до ' + escH(fmtDate(p.expires_at)) : '') + '</div>' +
+            (p.note ? '<div class="cl-admin-card-note">' + escH(p.note) + '</div>' : '') +
+            '<div class="cl-admin-card-actions">' +
+                '<button type="button" class="cl-admin-btn" data-promo-copy="' + escH(p.code) + '">Копировать</button>' +
+                '<button type="button" class="cl-admin-btn danger" data-promo-del="' + escH(p.code) + '">Удалить</button>' +
+            '</div>' +
+        '</div>';
+    }
+    function playersSummaryText(shown, q) {
+        var list = adminUi.players || [];
+        var online = 0;
+        for (var i = 0; i < list.length; i++) if (list[i].online) online++;
+        var txt = 'Всего: ' + fmtInt(list.length) + ' · онлайн: ' + online;
+        if (q) txt += ' · показано: ' + shown;
+        return txt;
+    }
+    function playerCardHtml(p, hay, show) {
+        var s = curSession();
+        var self = !!(s && s.user && s.user.id === p.id);
+        var name = p.email ? p.email : 'Гость';
+        var ch = (p.email ? p.email.charAt(0) : 'Г').toUpperCase();
+        var meta = [];
+        meta.push('Баланс: <b>' + fmtInt(p.balance) + '</b>');
+        meta.push('Удача: <b>' + fmtLuck(p.luck) + '</b>');
+        if (p.credit_active) meta.push('Кредит: <b>' + fmtInt(p.credit_due) + '</b>');
+        var chips = '<i class="cl-admin-chip ' + (p.online ? 'online' : 'off') + '">' + (p.online ? 'онлайн' : 'офлайн') + '</i>';
+        if (!p.online) chips += '<i class="cl-admin-chip off">' + escH(fmtAgo(p.updated_at)) + '</i>';
+        if (p.is_guest) chips += '<i class="cl-admin-chip guest">гость</i>';
+        if (self) chips += '<i class="cl-admin-chip you">это вы</i>';
+        return '<div class="cl-admin-card cl-player-card" data-psearch="' + escH(hay) + '"' + (show ? '' : ' hidden') + '>' +
+            '<div class="cl-admin-card-top">' +
+                '<span class="cl-player-ava">' + escH(ch) + '</span>' +
+                '<div class="cl-player-who"><b>' + escH(name) + '</b><div class="cl-admin-chips">' + chips + '</div></div>' +
+            '</div>' +
+            '<div class="cl-admin-card-meta">' + meta.join(' · ') + '</div>' +
+            '<div class="cl-admin-card-actions">' +
+                (!self ? '<button type="button" class="cl-admin-btn danger" data-p-del="' + escH(p.id) + '" data-p-label="' + escH(name) + '">Удалить аккаунт</button>' : '') +
+            '</div>' +
+        '</div>';
+    }
+    function playersWrapHtml() {
+        var list = adminUi.players;
+        if (!list) return '<div class="cl-admin-summary">Загружаем игроков…</div><div class="cl-admin-list"><p class="cl-admin-note">Секунду…</p></div>';
+        var q = String(adminUi.playerQuery || '').trim().toLowerCase();
+        var cards = '', shown = 0;
+        for (var i = 0; i < list.length; i++) {
+            var p = list[i];
+            var hay = (String(p.email || '') + ' ' + p.id).toLowerCase();
+            var ok = !q || hay.indexOf(q) >= 0;
+            if (ok) shown++;
+            cards += playerCardHtml(p, hay, ok);
+        }
+        var emptyHtml;
+        if (!list.length) emptyHtml = '<p class="cl-admin-note">Игроков пока нет. Как только кто-то зайдёт в игру, он появится здесь.</p>';
+        else emptyHtml = '<p class="cl-admin-note" id="clAdminPlayersEmpty"' + (shown ? ' hidden' : '') + '>Никого не нашли.</p>';
+        return '<div class="cl-admin-summary" id="clAdminPlayersSum">' + playersSummaryText(shown, q) + '</div>' +
+               '<div class="cl-admin-list" id="clAdminPlayersList">' + cards + emptyHtml + '</div>';
+    }
+    function playersTabHtml() {
+        return '<div class="cl-admin-toolbar">' +
+                '<input class="cl-auth-input cl-admin-search" id="clAdminPlayerSearch" type="search" placeholder="Поиск по email или id" value="' + escH(adminUi.playerQuery || '') + '" autocomplete="off" spellcheck="false" aria-label="Поиск игрока">' +
+                '<button type="button" class="cl-admin-btn" data-admin-refresh>Обновить</button>' +
+            '</div>' +
+            '<div id="clAdminPlayersWrap">' + playersWrapHtml() + '</div>';
+    }
+    function filterPlayersDom() {
+        var q = String(adminUi.playerQuery || '').trim().toLowerCase();
+        var wrap = byId('clAdminPlayersList');
+        if (!wrap) return;
+        var cards = wrap.querySelectorAll('[data-psearch]');
+        var shown = 0;
+        for (var i = 0; i < cards.length; i++) {
+            var ok = !q || cards[i].getAttribute('data-psearch').indexOf(q) >= 0;
+            cards[i].hidden = !ok;
+            if (ok) shown++;
+        }
+        var noEl = byId('clAdminPlayersEmpty');
+        if (noEl) noEl.hidden = shown > 0 || !(adminUi.players && adminUi.players.length);
+        var sumEl = byId('clAdminPlayersSum');
+        if (sumEl) sumEl.textContent = playersSummaryText(shown, q);
+    }
+    function selfTabHtml() {
+        var s = C.load();
+        var luck = Math.max(0, Math.min(1000, Math.round((+s.luck || 0) * 10) / 10));
+        var creditLine = '';
+        var cr = s.credit;
+        if (cr && typeof cr === 'object') {
+            var due = cr.due != null ? cr.due : (cr.principal != null ? cr.principal : 0);
+            creditLine = '<div class="cl-crow big"><span>Кредит</span><b>' + fmtInt(due) + '</b></div>';
+        }
+        var presets = [0, 100, 250, 500, 1000];
+        var presetBtns = '';
+        for (var i = 0; i < presets.length; i++) {
+            presetBtns += '<button type="button" class="cl-admin-btn' + (luck === presets[i] ? ' on' : '') + '" data-self-luck="' + presets[i] + '">' + presets[i] + '</button>';
+        }
+        return '<div class="cl-admin-selfcard">' +
+                '<div class="cl-crow big"><span>Баланс</span><b>' + fmtInt(s.balance) + '</b></div>' +
+                '<div class="cl-crow big"><span>Удача</span><b>' + fmtLuck(luck) + '</b></div>' +
+                creditLine +
+            '</div>' +
+            '<form class="cl-admin-form" id="clAdminGiveForm" novalidate>' +
+                '<div class="cl-admin-field-label">Начислить себе сапфиры</div>' +
+                '<div class="cl-admin-give">' +
+                    '<input class="cl-auth-input" name="amount" type="number" inputmode="numeric" min="1" step="1" placeholder="Например, 100000" aria-label="Сколько сапфиров начислить">' +
+                    '<button type="submit" class="cl-admin-btn accent">Выдать</button>' +
+                '</div>' +
+            '</form>' +
+            '<div class="cl-admin-quick"><span>Быстро:</span>' +
+                '<button type="button" class="cl-admin-btn" data-self-give="1000">+1 000</button>' +
+                '<button type="button" class="cl-admin-btn" data-self-give="10000">+10 000</button>' +
+                '<button type="button" class="cl-admin-btn" data-self-give="100000">+100 000</button>' +
+                '<button type="button" class="cl-admin-btn" data-self-give="1000000">+1 000 000</button>' +
+            '</div>' +
+            '<div class="cl-admin-section-title">Подкрутка удачи</div>' +
+            '<p class="cl-admin-note">Удача 0–1000: каждые +100 дают ещё одну попытку, из которых берётся лучший результат — колесо, слоты, плинко, мины, краш и гонка. <b>0</b> — обычная игра.</p>' +
+            '<div class="cl-admin-give">' +
+                '<input class="cl-auth-input" id="clAdminLuckInput" type="number" inputmode="decimal" min="0" max="1000" step="10" value="' + escH(luck) + '" aria-label="Удача от 0 до 1000">' +
+                '<button type="button" class="cl-admin-btn accent" data-self-luck-set>Применить</button>' +
+            '</div>' +
+            '<div class="cl-admin-quick"><span>Пресеты:</span>' + presetBtns + '</div>' +
+            '<div class="cl-admin-section-title">Аккаунт</div>' +
+            '<div class="cl-admin-card-actions">' +
+                '<button type="button" class="cl-admin-btn" data-self-clear-credit>Списать кредит и блокировку</button>' +
+                '<button type="button" class="cl-admin-btn" data-self-reset-rating>Сбросить кредитный рейтинг</button>' +
+            '</div>';
+    }
+
+    function loadPromos() {
+        return rpc('admin_list_promos', {}).then(function (rows) {
+            adminUi.promos = Array.isArray(rows) ? rows : [];
+            var listEl = byId('clAdminPromoList');
+            if (listEl) listEl.innerHTML = promoListHtml();
+            else if (adminUi.tab === 'promo') renderAdminModal();
+        }, function (err) {
+            if (!adminUi.promos) adminUi.promos = [];
+            setAdminMsg(rpcErrText(err), 'bad');
+            var listEl = byId('clAdminPromoList');
+            if (listEl) listEl.innerHTML = promoListHtml();
+        });
+    }
+    function loadPlayers() {
+        return rpc('admin_list_players', {}).then(function (rows) {
+            adminUi.players = Array.isArray(rows) ? rows : [];
+            var wrap = byId('clAdminPlayersWrap');
+            if (wrap) wrap.innerHTML = playersWrapHtml();
+            else if (adminUi.tab === 'players') renderAdminModal();
+        }, function (err) {
+            if (!adminUi.players) adminUi.players = [];
+            setAdminMsg(rpcErrText(err), 'bad');
+            var wrap = byId('clAdminPlayersWrap');
+            if (wrap) wrap.innerHTML = playersWrapHtml();
+        });
+    }
+    function setAdminTab(tab) {
+        if (tab !== 'promo' && tab !== 'players' && tab !== 'self') tab = 'promo';
+        adminUi.tab = tab;
+        adminUi.msg = ''; adminUi.msgKind = '';
+        setAdminMsg('', '');
+        renderAdminModal();
+        if (tab === 'promo') loadPromos();
+        else if (tab === 'players') loadPlayers();
+    }
+    function adminRefreshTab() {
+        if (adminUi.tab === 'players') loadPlayers();
+        else if (adminUi.tab === 'promo') loadPromos();
+        else renderAdminModal();
+    }
+    function openAdminModal() {
+        if (!doc) return;
+        if (!showAdminBtn()) return;
+        if (adminUi.opening || isAdminOpen()) return;
+        adminUi.opening = true;
+        var btn = doc.querySelector('[data-admin-open]');
+        var lbl = btn ? btn.querySelector('span') : null;
+        function resetBtn() {
+            if (btn) btn.disabled = false;
+            if (lbl) lbl.textContent = 'Админ-панель';
+        }
+        if (btn) btn.disabled = true;
+        if (lbl) lbl.textContent = 'Проверяем доступ…';
+        rpc('is_admin', {}).then(function (ok) {
+            adminUi.opening = false;
+            resetBtn();
+            if (ok !== true) { toast('Нет доступа к админ-панели.', 'bad'); return; }
+            closeAuthModal();
+            adminUi.tab = 'promo';
+            adminUi.msg = ''; adminUi.msgKind = '';
+            adminUi.players = null; adminUi.promos = null;
+            adminUi.playerQuery = '';
+            renderAdminModal();
+            var m = byId('clAdmin');
+            if (m) m.hidden = false;
+            if (doc.body) doc.body.classList.add('cl-modal-open');
+            adminRefreshTab();
+        }, function (err) {
+            adminUi.opening = false;
+            resetBtn();
+            toast(rpcErrText(err), 'bad');
+        });
+    }
+    function closeAdminModal() {
+        var m = byId('clAdmin');
+        if (!m || m.hidden) return;
+        m.hidden = true;
+        if (!doc || !doc.body) return;
+        var a = byId('clAuth'), c = byId('clCredit');
+        if (!(a && !a.hidden) && !(c && !c.hidden)) doc.body.classList.remove('cl-modal-open');
+    }
+    function copyText(text) {
+        text = String(text || '');
+        if (!text) return;
+        function ok() { toast('Скопировано: ' + text, 'good'); }
+        function fail() { toast('Не удалось скопировать. Код: ' + text, 'info'); }
+        try {
+            if (W.navigator && W.navigator.clipboard && W.navigator.clipboard.writeText) {
+                W.navigator.clipboard.writeText(text).then(ok, fail);
+                return;
+            }
+        } catch (e) { /* fall through */ }
+        try {
+            var ta = doc.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            doc.body.appendChild(ta);
+            ta.select();
+            var done = doc.execCommand && doc.execCommand('copy');
+            doc.body.removeChild(ta);
+            if (done) ok(); else fail();
+        } catch (e2) { fail(); }
+    }
+    function delPromo(code) {
+        if (!code || adminUi.busy) return;
+        if (W.confirm && !W.confirm('Удалить промокод ' + code + '? Выданные по нему награды останутся у игроков.')) return;
+        adminUi.busy = true;
+        rpc('admin_delete_promo', { p_code: code }).then(function () {
+            adminUi.busy = false;
+            setAdminMsg('Промокод ' + code + ' удалён.', 'good');
+            loadPromos();
+        }, function (err) {
+            adminUi.busy = false;
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
+    function delPlayer(id, label) {
+        if (!id || adminUi.busy) return;
+        if (W.confirm && !W.confirm('Удалить аккаунт ' + (label || 'игрока') + '? Весь прогресс, баланс и история будут стёрты без возможности восстановления.')) return;
+        adminUi.busy = true;
+        rpc('admin_delete_player', { p_id: id }).then(function () {
+            adminUi.busy = false;
+            if (adminUi.players) {
+                var out = [];
+                for (var i = 0; i < adminUi.players.length; i++) {
+                    if (adminUi.players[i].id !== id) out.push(adminUi.players[i]);
+                }
+                adminUi.players = out;
+            }
+            setAdminMsg('Аккаунт ' + (label || '') + ' удалён.', 'good');
+            var wrap = byId('clAdminPlayersWrap');
+            if (wrap) wrap.innerHTML = playersWrapHtml();
+        }, function (err) {
+            adminUi.busy = false;
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
+    function submitPromo(form) {
+        if (adminUi.busy) return;
+        var code = String((form.elements.code && form.elements.code.value) || '').trim().toUpperCase().replace(/\s+/g, '');
+        var sRaw = String((form.elements.sapphires && form.elements.sapphires.value) || '').trim().replace(/\s+/g, '').replace(',', '.');
+        var lRaw = String((form.elements.luck && form.elements.luck.value) || '').trim().replace(',', '.');
+        var uRaw = String((form.elements.uses && form.elements.uses.value) || '').trim();
+        var hRaw = String((form.elements.hours && form.elements.hours.value) || '').trim().replace(',', '.');
+        var sapphires = sRaw === '' ? 0 : Number(sRaw);
+        var luck = lRaw === '' ? 0 : Number(lRaw);
+        if (!isFinite(sapphires) || sapphires < 0 || Math.floor(sapphires) !== sapphires) { setAdminMsg('Сапфиры: целое число от 0.', 'bad'); return; }
+        if (!isFinite(luck) || luck < 0 || luck > 1000) { setAdminMsg('Удача: число от 0 до 1000.', 'bad'); return; }
+        if (sapphires === 0 && luck === 0) { setAdminMsg('Укажите сапфиры или удачу — хотя бы что-то одно.', 'bad'); return; }
+        if (code && !/^[A-Z0-9_-]{3,32}$/.test(code)) { setAdminMsg('Код: 3–32 символа, буквы A–Z, цифры, _ и -.', 'bad'); return; }
+        if (!code) {
+            var abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', r = 'JM';
+            for (var i = 0; i < 6; i++) r += abc.charAt(Math.floor(Math.random() * abc.length));
+            code = r;
+        }
+        var uses = null;
+        if (uRaw !== '') {
+            uses = Number(uRaw);
+            if (!isFinite(uses) || Math.floor(uses) !== uses || uses < 1 || uses > 1000000) { setAdminMsg('Активаций: целое от 1 (или пусто — без лимита).', 'bad'); return; }
+        }
+        var expires = null;
+        if (hRaw !== '') {
+            var hrs = Number(hRaw);
+            if (!isFinite(hrs) || hrs <= 0 || hrs > 87600) { setAdminMsg('Срок: число часов больше 0.', 'bad'); return; }
+            expires = new Date(Date.now() + Math.round(hrs * 3600000)).toISOString();
+        }
+        adminUi.busy = true;
+        var btn = byId('clAdminPromoSubmit');
+        if (btn) { btn.disabled = true; btn.textContent = 'Создаём…'; }
+        setAdminMsg('', '');
+        rpc('admin_create_promo', { p_code: code, p_sapphires: sapphires, p_luck: luck, p_uses: uses, p_expires: expires, p_note: null }).then(function (data) {
+            adminUi.busy = false;
+            var made = (data && data.code) || code;
+            if (btn) { btn.disabled = false; btn.textContent = 'Создать промокод'; }
+            form.reset();
+            setAdminMsg('Промокод ' + made + ' создан. Его можно активировать в личном кабинете.', 'good');
+            loadPromos();
+        }, function (err) {
+            adminUi.busy = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'Создать промокод'; }
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
+    function onAdminSubmit(e) {
+        var form = e.target;
+        if (!form) return;
+        if (form.id === 'clAdminPromoForm') {
+            e.preventDefault();
+            submitPromo(form);
+        } else if (form.id === 'clAdminGiveForm') {
+            e.preventDefault();
+            var amount = parseAmount(form.elements.amount && form.elements.amount.value);
+            if (amount == null) { setAdminMsg('Введите сумму от 1 до 1 000 000 000.', 'bad'); return; }
+            adminSelfPatch({ addBalance: amount });
+        }
+    }
+    function onAdminClick(e) {
+        var t = e.target;
+        if (!t || !t.closest) return;
+        if (t.closest('[data-admin-close]')) { closeAdminModal(); return; }
+        var tabBtn = t.closest('[data-admin-tab]');
+        if (tabBtn) { if (!adminUi.busy) setAdminTab(tabBtn.getAttribute('data-admin-tab')); return; }
+        if (t.closest('[data-admin-refresh]')) { setAdminMsg('', ''); loadPlayers(); return; }
+        var cp = t.closest('[data-promo-copy]');
+        if (cp) { copyText(cp.getAttribute('data-promo-copy')); return; }
+        var pd = t.closest('[data-promo-del]');
+        if (pd) { delPromo(pd.getAttribute('data-promo-del')); return; }
+        var del = t.closest('[data-p-del]');
+        if (del) { delPlayer(del.getAttribute('data-p-del'), del.getAttribute('data-p-label')); return; }
+        var giveBtn = t.closest('[data-self-give]');
+        if (giveBtn) { adminSelfPatch({ addBalance: parseInt(giveBtn.getAttribute('data-self-give'), 10) || 0 }); return; }
+        var luckBtn = t.closest('[data-self-luck]');
+        if (luckBtn) { adminSelfPatch({ luck: parseFloat(luckBtn.getAttribute('data-self-luck')) || 0 }); return; }
+        if (t.closest('[data-self-luck-set]')) {
+            var li = byId('clAdminLuckInput');
+            var lv = parseLuckInput(li && li.value);
+            if (lv == null) { setAdminMsg('Удача должна быть числом от 0 до 1000.', 'bad'); return; }
+            adminSelfPatch({ luck: lv });
+            return;
+        }
+        if (t.closest('[data-self-clear-credit]')) {
+            if (W.confirm && !W.confirm('Списать кредит и снять блокировку?')) return;
+            adminSelfPatch({ clearCredit: true });
+            return;
+        }
+        if (t.closest('[data-self-reset-rating]')) {
+            if (W.confirm && !W.confirm('Сбросить кредитный рейтинг (оценки 5/2/0) в ноль?')) return;
+            adminSelfPatch({ resetRating: true });
+            return;
+        }
+    }
+
     /* guest nudge: after a couple of played rounds show a clickable hint */
     var hintSaves = 0;
     function guestHintTick() {
@@ -821,7 +1553,9 @@
             if (doc.visibilityState === 'hidden' && bootDone && lsGet(DIRTY_KEY)) syncNow(true);
         });
         doc.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape' && isAuthOpen() && !authUi.busy) closeAuthModal();
+            if (e.key !== 'Escape') return;
+            if (isAdminOpen()) { closeAdminModal(); return; }
+            if (isAuthOpen() && !authUi.busy) closeAuthModal();
         });
         doc.addEventListener('click', function (e) {
             var t = e.target;
@@ -849,8 +1583,13 @@
     // Debug / test surface
     W.__JMCloud = {
         isSaved: isSaved,
+        isAdminEmail: isAdminEmail,
         refreshToken: function () { return validSession(true); },
         syncNow: function () { syncNow(false); },
+        redeemPromo: redeemPromo,
+        adminState: function () {
+            return { tab: adminUi.tab, msg: adminUi.msg, msgKind: adminUi.msgKind, players: adminUi.players, promos: adminUi.promos };
+        },
         state: function () { return { session: curSession(), bootDone: bootDone, dirty: lsGet(DIRTY_KEY) }; }
     };
 })();

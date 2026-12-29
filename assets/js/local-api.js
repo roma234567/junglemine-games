@@ -12,6 +12,9 @@
     var MIN_BET = 250;
     var MAX_BET = 1000000;
     var POOL_FAKE = 742000;
+    // Luck ("удача"): percent 0..1000. Each outcome is re-rolled 1 + floor(luck/100) times
+    // (the fractional part adds one more try with that probability) and the best one counts.
+    var LUCK_MAX = 1000;
 
     // Wheel: multipliers (hundredths) and sector weights, RTP 81.75%
     var SECTORS = [30, 50, 70, 100, 130, 170, 250, 500, 1000, 2000, 5000];
@@ -113,6 +116,24 @@
     }
     function fmt(n) { return String(Math.floor(n)).replace(/\B(?=(\d{3})+$)/g, ' '); }
 
+    // ---------- Luck (admin "удача" / "подкрутка") ----------
+    function luckOf(s) {
+        var l = +((s && s.luck) || 0);
+        if (!isFinite(l) || l < 0) return 0;
+        return l > LUCK_MAX ? LUCK_MAX : l;
+    }
+    // Best-of-N attempts: 1 + floor(luck/100), plus one extra with probability (luck % 100)/100.
+    function luckAttempts(luck, fracRoll) {
+        luck = +luck || 0;
+        if (!isFinite(luck) || luck <= 0) return 1;
+        if (luck > LUCK_MAX) luck = LUCK_MAX;
+        var whole = Math.floor(luck / 100 + 1e-9);
+        var frac = luck - whole * 100;
+        var n = 1 + whole;
+        if (frac > 0.0001 && (fracRoll == null ? Math.random() : fracRoll) < frac / 100) n += 1;
+        return n;
+    }
+
     // ---------- State ----------
     var mem = null;
 
@@ -120,6 +141,7 @@
         return {
             v: 1,
             balance: INITIAL_BALANCE,
+            luck: 0,
             nextId: 10000 + (Math.floor(now / 1000) % 90000) * 10,
             hist: { wheel: [], plinko: [], slots: [], mines: [], crash: [], race: [] },
             instant: {},
@@ -151,6 +173,8 @@
         var s = d;
         for (var k in raw) if (Object.prototype.hasOwnProperty.call(raw, k)) s[k] = raw[k];
         s.balance = Math.max(0, Math.floor(+s.balance || 0));
+        s.luck = Math.max(0, Math.min(LUCK_MAX, Math.round((+s.luck || 0) * 10) / 10));
+        if (!isFinite(s.luck)) s.luck = 0;
         s.nextId = Math.max(1, Math.floor(+s.nextId || d.nextId));
         s.hist = s.hist && typeof s.hist === 'object' ? s.hist : {};
         var hk = ['wheel', 'plinko', 'slots', 'mines', 'crash', 'race'];
@@ -437,8 +461,12 @@
             var err = betError(bet);
             if (err) return { error: err };
             if (s.balance < bet) return { error: 'Не хватает сапфиров' };
-            var sector = weightedPick(SECTOR_W, Math.random);
-            var mult = SECTORS[sector];
+            var wAttempts = luckAttempts(luckOf(s), Math.random());
+            var sector = 0, mult = 0;
+            for (var wa = 0; wa < wAttempts; wa++) {
+                var wSec = weightedPick(SECTOR_W, Math.random);
+                if (SECTORS[wSec] > mult) { sector = wSec; mult = SECTORS[wSec]; }
+            }
             var payout = Math.floor(bet * mult / 100);
             s.balance = s.balance - bet + payout;
             creditBetFee(s);
@@ -473,16 +501,26 @@
         var id = newId(s);
         var after = s.balance - bet;
         var rec = { id: id, game: game, bet: bet, status: 'paid', after: after };
+        var iAttempts = luckAttempts(luckOf(s), Math.random());
         if (game === 'plinko') {
-            var k = 0, path = '';
-            for (var i = 0; i < 12; i++) { var b = Math.random() < 0.5 ? 1 : 0; k += b; path += b; }
+            var k = 0, path = '', bestMult = -1;
+            for (var ia = 0; ia < iAttempts; ia++) {
+                var kk = 0, pp = '';
+                for (var i = 0; i < 12; i++) { var b = Math.random() < 0.5 ? 1 : 0; kk += b; pp += b; }
+                if (PLINKO_MULT[risk][kk] > bestMult) { bestMult = PLINKO_MULT[risk][kk]; k = kk; path = pp; }
+            }
             rec.param = risk;
             rec.multiplier = PLINKO_MULT[risk][k];
             rec.payout = Math.floor(bet * rec.multiplier / 100);
             rec.path = path;
         } else {
-            var reels = [];
-            for (var j = 0; j < 3; j++) reels.push(weightedPick(SLOT_CHANCE, Math.random));
+            var reels = [], bestSlot = -1;
+            for (var sa = 0; sa < iAttempts; sa++) {
+                var tr = [];
+                for (var j = 0; j < 3; j++) tr.push(weightedPick(SLOT_CHANCE, Math.random));
+                var tm = slotsMultiplier(tr);
+                if (tm > bestSlot) { bestSlot = tm; reels = tr; }
+            }
             rec.param = 0;
             rec.reels = reels;
             rec.multiplier = slotsMultiplier(reels);
@@ -528,19 +566,21 @@
         return v;
     }
 
+    function randomRowMines(param, cells) {
+        var pool = [];
+        for (var c = 0; c < cells; c++) pool.push(c);
+        var picked = [];
+        for (var k = 0; k < param; k++) {
+            var idx = Math.floor(Math.random() * pool.length);
+            picked.push(pool.splice(idx, 1)[0]);
+        }
+        picked.sort(function (a, b) { return a - b; });
+        return picked;
+    }
+
     function randomMines(param) {
         var rows = MINES_MULT[param].length, cells = MINES_CELLS[param - 1], out = [];
-        for (var r = 0; r < rows; r++) {
-            var pool = [];
-            for (var c = 0; c < cells; c++) pool.push(c);
-            var picked = [];
-            for (var k = 0; k < param; k++) {
-                var idx = Math.floor(Math.random() * pool.length);
-                picked.push(pool.splice(idx, 1)[0]);
-            }
-            picked.sort(function (a, b) { return a - b; });
-            out.push(picked);
-        }
+        for (var r = 0; r < rows; r++) out.push(randomRowMines(param, cells));
         return out;
     }
 
@@ -587,6 +627,14 @@
         // invalid / duplicate moves are ignored, game stays as is
         if (!(row >= 0 && row === m.picks.length)) return minesView(m, s);
         if (!(cell >= 0 && cell < m.cells)) return minesView(m, s);
+        if (m.mines[row].indexOf(cell) >= 0 && luckOf(s) > 0) {
+            // Luck: extra "best of N" layouts for this row; if one of them keeps the cell safe, it is used.
+            var mExtra = luckAttempts(luckOf(s), Math.random()) - 1;
+            for (var ma = 0; ma < mExtra; ma++) {
+                var rowMines = randomRowMines(m.param, m.cells);
+                if (rowMines.indexOf(cell) < 0) { m.mines[row] = rowMines; break; }
+            }
+        }
         if (m.mines[row].indexOf(cell) >= 0) {
             m.status = 'lost';
             m.multiplier = 0;
@@ -614,8 +662,7 @@
     }
 
     // ---------- Crash ----------
-    function crashFor(id) {
-        var rnd = mulberry(hash32((Math.imul(id, 2654435761) ^ 0x5bd1e995) >>> 0));
+    function crashDraw(rnd) {
         var u1 = rnd(), u2 = rnd();
         if (u1 < CRASH_H) return 100;
         // Conditional on not instant: P(C >= c) = c^-alpha (Pareto tail from 1x), capped at 25x.
@@ -623,6 +670,23 @@
         if (!isFinite(c) || c < 1) c = 1;
         if (c > 25) c = 25;
         return Math.max(100, Math.min(CRASH_CAP, Math.floor(c * 100)));
+    }
+    function crashFor(id) {
+        return crashDraw(mulberry(hash32((Math.imul(id, 2654435761) ^ 0x5bd1e995) >>> 0)));
+    }
+    // Lucky crash: deterministic per round + luck; best (max) of N draws.
+    function crashForLucky(id, luck) {
+        luck = Math.max(0, Math.min(LUCK_MAX, +luck || 0));
+        var best = crashFor(id);
+        if (luck <= 0) return best;
+        var fracRnd = mulberry(hash32((Math.imul(id, 40503) ^ 0x165667b1) >>> 0));
+        var attempts = luckAttempts(luck, fracRnd());
+        for (var i = 1; i < attempts; i++) {
+            var rnd = mulberry(hash32((Math.imul(id, 2654435761) ^ Math.imul(i, 0x9e3779b1) ^ 0x85ebca6b) >>> 0));
+            var v = crashDraw(rnd);
+            if (v > best) best = v;
+        }
+        return best;
     }
     function crashFlightMs(crash) {
         if (crash <= 100) return 0;
@@ -651,8 +715,9 @@
 
         function pushAt(start) {
             var id = s.crashNextId++;
-            var crash = crashFor(id);
-            var r = { id: id, start: Math.round(start), crash: crash, end: Math.round(start + crashFlightMs(crash)), logged: false };
+            var lk = luckOf(s);
+            var crash = crashForLucky(id, lk);
+            var r = { id: id, start: Math.round(start), crash: crash, end: Math.round(start + crashFlightMs(crash)), logged: false, luck: lk };
             rs.push(r);
             return r;
         }
@@ -680,15 +745,27 @@
             pushAt(lastR.end + CRASH_GAP);
         }
 
+        // Luck can change at any time (admin "подкрутка"): recompute rounds that have not locked bets yet.
+        var curLuck = luckOf(s);
+        for (var lr = 0; lr < rs.length; lr++) {
+            var rnd0 = rs[lr];
+            if (now < rnd0.start - CRASH_LOCK && rnd0.luck !== curLuck) {
+                rnd0.luck = curLuck;
+                rnd0.crash = crashForLucky(rnd0.id, curLuck);
+                rnd0.end = rnd0.start + crashFlightMs(rnd0.crash);
+            }
+        }
+
         var ai = activeCrashIndex(rs, now);
         if (ai >= rs.length) ai = rs.length - 1;
         while (ai > 0) { rs.shift(); ai--; }
         return rs;
     }
 
-    function crashRoundOf(id, start, logged) {
-        var crash = crashFor(id);
-        return { id: id, start: start, crash: crash, end: start + crashFlightMs(crash), logged: !!logged };
+    function crashRoundOf(id, start, logged, luck) {
+        var lk = Math.max(0, Math.min(LUCK_MAX, +luck || 0));
+        var crash = crashForLucky(id, lk);
+        return { id: id, start: start, crash: crash, end: start + crashFlightMs(crash), logged: !!logged, luck: lk };
     }
     function trimActiveCrash(rs, now) {
         var ai = activeCrashIndex(rs, now);
@@ -716,7 +793,7 @@
         if (!r) {
             if (typeof b.targetStart !== 'number') { s.crashQueue = null; return; }
             // The round rolled out of the schedule while the tab was closed; rebuild its deterministic data.
-            r = crashRoundOf(b.target, b.targetStart, true);
+            r = crashRoundOf(b.target, b.targetStart, true, b.targetLuck || 0);
             synthetic = true;
         }
         var ai = Math.min(activeCrashIndex(rs, now), rs.length - 1);
@@ -760,7 +837,7 @@
             var b = s.crashBets[key];
             if (!b || b.status !== 'live' || !b.round) continue;
             var r = findCrashRound(rs, b.round);
-            if (!r && typeof b._start === 'number') r = crashRoundOf(b.round, b._start, true);
+            if (!r && typeof b._start === 'number') r = crashRoundOf(b.round, b._start, true, b.luck || 0);
             if (!r || now < r.start) continue;
             var auto = b.param > 0 && b.param < CRASH_CAP;
             if (auto && b.param < r.crash && now >= r.start + crashTimeTo(b.param)) {
@@ -816,7 +893,7 @@
         var id = newId(s);
         s.balance -= bet;
         creditBetFee(s);
-        var b = { id: id, bet: bet, param: param || CRASH_CAP, round: null, status: 'live' };
+        var b = { id: id, bet: bet, param: param || CRASH_CAP, round: null, status: 'live', luck: luckOf(s) };
         if (openWait) {
             b.round = r.id;
             b._start = r.start;
@@ -825,6 +902,7 @@
             var nxt = rs[ai + 1];
             b.target = nxt ? nxt.id : null;
             b.targetStart = nxt ? nxt.start : null;
+            b.targetLuck = luckOf(s);
             s.crashQueue = b;
         }
         save(s);
@@ -840,7 +918,7 @@
         if (!b) return { error: 'Ставка не найдена' };
         if (b.status !== 'live') return crashMyView(b, s);
         if (!b.round) return { error: 'Раунд ещё не начался' };
-        var r = findCrashRound(rs, b.round) || (typeof b._start === 'number' ? crashRoundOf(b.round, b._start, true) : null);
+        var r = findCrashRound(rs, b.round) || (typeof b._start === 'number' ? crashRoundOf(b.round, b._start, true, b.luck || 0) : null);
         if (!r) return { error: 'Раунд не найден' };
         if (now < r.start) return { error: 'Раунд ещё не начался' };
         if (now >= r.end) { crashLose(s, b); save(s); return crashMyView(b, s); }
@@ -938,6 +1016,27 @@
         return { id: id, odds: vals, winner: winner };
     }
 
+    // Race winner for the player's bet: with luck, extra winner draws are made ("best of N");
+    // if any of them lands on the player's lane, that lane wins (the odds stay the same).
+    function raceOutcomeFor(s, id) {
+        var base = raceOutcome(id);
+        var bet = s && s.raceBets ? s.raceBets[id] : null;
+        var lane = bet ? +bet.param : 0;
+        var lk = bet ? Math.max(0, Math.min(LUCK_MAX, +bet.luck || 0)) : 0;
+        if (lane < 1 || lane > 5 || lk <= 0 || base.winner === lane) return base;
+        var fracRnd = mulberry(hash32((Math.imul(id, 40503) ^ 0x51ed270b) >>> 0));
+        var attempts = luckAttempts(lk, fracRnd());
+        for (var i = 1; i < attempts; i++) {
+            var rnd = mulberry(hash32((Math.imul(id, 2654435761) ^ Math.imul(i, 0x9e3779b1) ^ 0x1b873593) >>> 0));
+            var sum = 0, w = [], k;
+            for (k = 0; k < 5; k++) { w[k] = Math.pow(base.odds[k] / 100, -RACE_BETA); sum += w[k]; }
+            var x = rnd() * sum, winner = 5;
+            for (k = 0; k < 5; k++) { x -= w[k]; if (x < 0) { winner = k + 1; break; } }
+            if (winner === lane) return { id: id, odds: base.odds, winner: lane };
+        }
+        return base;
+    }
+
     function ensureRace(s, now) {
         if (!s.raceEpoch || !s.raceBaseId) {
             // First visit starts in the "wait" phase, ~30 s before the first race.
@@ -958,14 +1057,14 @@
         if (rk < 0) { rk = 0; rstart = epoch; rend = epoch + RACE_RUN; }
         var phase = now < rstart ? 'wait' : (now < rend ? 'run' : 'over');
         var id = s.raceBaseId + rk;
-        var out = raceOutcome(id);
+        var out = raceOutcomeFor(s, id);
         return { id: id, k: rk, start: rstart, end: rend, phase: phase, odds: out.odds, winner: out.winner };
     }
 
     function raceHistory(s, k) {
         var hist = [];
         for (var j = k - 1; j >= k - 15; j--) {
-            var o = raceOutcome(s.raceBaseId + j);
+            var o = raceOutcomeFor(s, s.raceBaseId + j);
             hist.push([o.winner, o.odds[o.winner - 1]]);
         }
         return hist;
@@ -1021,7 +1120,7 @@
             if (!ob || ob.status !== 'live' || rid === v.id || !(rid >= s.raceBaseId)) continue;
             var oend = s.raceEpoch + (rid - s.raceBaseId) * RACE_CYCLE + RACE_RUN;
             if (now < oend) continue;
-            var oo = raceOutcome(rid);
+            var oo = raceOutcomeFor(s, rid);
             settleRaceBet(s, ob, { id: rid, end: oend, winner: oo.winner, odds: oo.odds }, now);
             if (rid === v.id) bet = ob;
         }
@@ -1059,7 +1158,7 @@
         s.balance -= bet;
         creditBetFee(s);
         var id = newId(s);
-        s.raceBets[v.id] = { id: id, bet: bet, param: param, round: v.id, status: 'live' };
+        s.raceBets[v.id] = { id: id, bet: bet, param: param, round: v.id, status: 'live', luck: luckOf(s) };
         save(s);
         return { id: id };
     }
@@ -1321,7 +1420,8 @@
     function closeCreditModal() {
         var m = $('clCredit');
         if (m) m.hidden = true;
-        if (doc && doc.body) doc.body.classList.remove('cl-modal-open');
+        var other = ($('clAuth') && !$('clAuth').hidden) || ($('clAdmin') && !$('clAdmin').hidden);
+        if (doc && doc.body && !other) doc.body.classList.remove('cl-modal-open');
     }
     function openCreditModal() {
         injectCreditModal();
@@ -1616,10 +1716,14 @@
         fmt: fmt,
         avatar: avatarUrl,
         crashFor: crashFor,
+        crashForLucky: crashForLucky,
         crashAt: crashAt,
         crashTimeTo: crashTimeTo,
         raceOutcome: raceOutcome,
+        raceOutcomeFor: raceOutcomeFor,
         raceVisible: raceVisible,
+        luckOf: luckOf,
+        luckAttempts: luckAttempts,
         creditScore: creditScore,
         creditTermBounds: creditTermBounds,
         creditFeePerBet: creditFeePerBet,
@@ -1633,7 +1737,8 @@
             INITIAL_BALANCE: INITIAL_BALANCE, SECTORS: SECTORS, SECTOR_W: SECTOR_W, PLINKO_MULT: PLINKO_MULT,
             SLOT_CHANCE: SLOT_CHANCE, SLOT_PAIR: SLOT_PAIR, SLOT_TRIPLE: SLOT_TRIPLE, MINES_MULT: MINES_MULT,
             MINES_CELLS: MINES_CELLS, CRASH_H: CRASH_H, CRASH_ALPHA: CRASH_ALPHA, CRASH_SEED_HIST: CRASH_SEED_HIST,
-            CRASH_GAP: CRASH_GAP, CRASH_OVER: CRASH_OVER, RACE_BETA: RACE_BETA, RACE_CYCLE: RACE_CYCLE, RACE_RUN: RACE_RUN, RACE_OVER: RACE_OVER
+            CRASH_GAP: CRASH_GAP, CRASH_OVER: CRASH_OVER, RACE_BETA: RACE_BETA, RACE_CYCLE: RACE_CYCLE, RACE_RUN: RACE_RUN, RACE_OVER: RACE_OVER,
+            LUCK_MAX: LUCK_MAX, MIN_BET: MIN_BET, MAX_BET: MAX_BET
         }
     };
 })();
