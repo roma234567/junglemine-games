@@ -26,7 +26,7 @@
         texts.forEach(function (t, i) { t.textContent = fmt(b * C.sectors[i] / 100); });
         if ($('whCost')) $('whCost').textContent = fmt(b);
     }
-    function clamp(v) { return Math.max(C.min, Math.min(C.max, Math.floor(v))); }
+    function clamp(v) { v = Math.floor(+v || 0); return Math.max(C.min, v); }
     function setBet(v) { if (busy) return; input.value = clamp(v); paint(); }
     function say(text, cls) { msg.textContent = text; msg.className = 'wh-msg' + (cls ? ' ' + cls : ''); }
     function setBalance(v) { if (typeof v === 'number') { balance = v; $('whBal').textContent = fmt(v); } }
@@ -171,7 +171,7 @@
     });
     document.querySelectorAll('.wh-quick button').forEach(function (b) {
         b.onclick = function () {
-            var v = bet(), max = balance === null ? C.max : Math.min(C.max, balance);
+            var v = bet(), max = balance === null ? C.max : balance;
             setBet({ min: C.min, half: v / 2, double: v * 2, max: max }[b.dataset.set]);
         };
     });

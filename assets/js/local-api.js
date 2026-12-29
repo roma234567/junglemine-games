@@ -10,7 +10,7 @@
     var KEY = 'jmclone.v1';
     var INITIAL_BALANCE = 3000;
     var MIN_BET = 250;
-    var MAX_BET = 999999999999; // no bet ceiling: bounded only by balance (12 digits)
+    var MAX_BET = Infinity; // bets have no ceiling at all: only the balance and MIN_BET matter
     var POOL_FAKE = 742000;
     // Luck ("удача"): percent 0..1000. Each outcome is re-rolled 1 + floor(luck/100) times
     // (the fractional part adds one more try with that probability) and the best one counts.

@@ -121,7 +121,7 @@ window.JMG = (function () {
     }
 
     function bet() { return parseInt(input.value.replace(/\D/g, ''), 10) || 0; }
-    function clamp(v) { return Math.max(C.min, Math.min(C.max, Math.floor(v))); }
+    function clamp(v) { v = Math.floor(+v || 0); return Math.max(C.min, v); }
     var changed = function () { };
     function setBet(v) { if (locked) return; input.value = clamp(v); changed(); }
     function lockBet(on) {
@@ -143,7 +143,7 @@ window.JMG = (function () {
         });
         document.querySelectorAll('.wh-quick button').forEach(function (b) {
             b.onclick = function () {
-                var v = bet(), max = balance === null ? C.max : Math.min(C.max, balance);
+                var v = bet(), max = balance === null ? C.max : balance;
                 setBet({ min: C.min, half: v / 2, double: v * 2, max: max }[b.dataset.set]);
             };
         });

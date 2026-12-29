@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="../assets/css/wheel.css?v=d136e1f4a8">
     <link rel="stylesheet" href="../assets/css/games.css?v=7f356e17f8">
     <link rel="stylesheet" href="../assets/css/clone.css?v=5dc34cc227">
-    <script src="../assets/js/local-api.js?v=42416e2220"></script>
+    <script src="../assets/js/local-api.js?v=edfe9fd61f"></script>
     <script src="../assets/js/cloud.js?v=82b9e91b96"></script>
 </head>
 <body>
@@ -51,7 +51,7 @@
                 <label class="wh-label" for="whBet">Ставка</label>
     <div class="wh-bet">
         <button type="button" data-step="-1" aria-label="Меньше">−</button>
-        <input id="whBet" inputmode="numeric" autocomplete="off" maxlength="12" value="250">
+        <input id="whBet" inputmode="numeric" autocomplete="off" value="250">
         <button type="button" data-step="1" aria-label="Больше">+</button>
     </div>
     <div class="wh-quick"><button type="button" data-set="min">Мин</button><button type="button" data-set="half">½</button><button type="button" data-set="double">×2</button><button type="button" data-set="max">Макс</button></div>
@@ -71,8 +71,8 @@
     </div>
     <b id="whPool" hidden>0</b>
 
-    <script>window.JMGame = {"game":"crash","min":250,"max":999999999999,"csrf":null,"alive":true,"cap":2500,"growth":0.08};</script>
-    <script src="../assets/js/games.js?v=a391e5c1ae" defer></script>
+    <script>window.JMGame = {"game":"crash","min":250,"max":null,"csrf":null,"alive":true,"cap":2500,"growth":0.08};</script>
+    <script src="../assets/js/games.js?v=8e38be77fb" defer></script>
     <script src="../assets/js/crash.js?v=8eb1571614" defer></script>
 </main>
 </body>
