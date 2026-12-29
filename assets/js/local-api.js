@@ -1652,10 +1652,22 @@
         });
     }
     function resetAll() {
+        // Keep the cloud admin_rev marker: a reset clears progress but must still be
+        // accepted by the cloud after an admin edited this player.
+        var keepRev = null;
+        try {
+            var cur = load();
+            if (cur && cur.adminRev != null && isFinite(+cur.adminRev)) keepRev = Math.round(+cur.adminRev);
+        } catch (e) { keepRev = null; }
         mem = null;
         try { if (typeof localStorage !== 'undefined') localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
         for (var i = 0; i < resetHooks.length; i++) {
             try { resetHooks[i](); } catch (e) { /* ignore */ }
+        }
+        if (keepRev != null) {
+            var fresh = load();
+            fresh.adminRev = keepRev;
+            save(fresh);
         }
     }
     function domTick() {

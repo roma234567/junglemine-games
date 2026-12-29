@@ -434,7 +434,7 @@ body.cl-modal-open { overflow: hidden; }
 .cl-admin-badge i { width: .42rem; height: .42rem; border-radius: 50%; background: #8fb8ff; box-shadow: 0 0 0 3px rgba(111, 168, 255, .18); }
 .cl-admin-head .cl-modal-title { margin-top: .55rem; font-size: 1.32rem; padding-right: 2rem; }
 .cl-admin-head .cl-modal-sub { margin: .35rem 0 .85rem; }
-.cl-admin-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: .28rem; margin: 0 0 .85rem; padding: .26rem; border: 1px solid rgba(255, 255, 255, .06); border-radius: 1rem; background: rgba(0, 0, 0, .28); }
+.cl-admin-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: .28rem; margin: 0 0 .85rem; padding: .26rem; border: 1px solid rgba(255, 255, 255, .06); border-radius: 1rem; background: rgba(0, 0, 0, .28); }
 .cl-admin-tabs button { height: 2.55rem; padding: 0 .2rem; border: 0; border-radius: .78rem; background: transparent; color: #929cad; font: 700 .7rem/1.1 Unbounded, sans-serif; cursor: pointer; transition: color .15s, background .15s; }
 .cl-admin-tabs button:hover { color: #fff; }
 .cl-admin-tabs button.on { background: linear-gradient(135deg, #8fb8ff, #4f7fe0); color: #0a1220; box-shadow: 0 8px 18px rgba(79, 127, 224, .28), inset 0 1px 0 rgba(255, 255, 255, .4); }
@@ -504,7 +504,86 @@ body.cl-modal-open { overflow: hidden; }
 @media (max-width: 560px) {
     .cl-admin-box { padding: 1.2rem 1rem 1.1rem; border-radius: 1.25rem; }
     .cl-admin-head .cl-modal-title { font-size: 1.12rem; }
+    .cl-admin-tabs { grid-template-columns: repeat(2, 1fr); }
     .cl-admin-tabs button { font-size: .62rem; }
     .cl-admin-grid { gap: 0 .45rem; }
     .cl-promo-btn { padding: 0 .75rem; font-size: .68rem; }
+}
+
+
+/* admin panel: player editor + abuse tab */
+.cl-player-card { cursor: pointer; transition: border-color .15s, background .15s; }
+.cl-player-card:hover { border-color: rgba(114, 235, 0, .4); background: #10151f; }
+.cl-admin-abuse-confetti { width: 100%; height: 2.85rem; margin: 0 0 .2rem; }
+.cl-abuse-first { margin-top: 0; }
+.cl-abuse-q { color: #fff; font-size: .68rem; font-weight: 800; line-height: 1.45; overflow-wrap: anywhere; }
+.cl-abuse-res-list { display: flex; flex-direction: column; gap: .4rem; margin-top: .55rem; }
+.cl-abuse-res-top { display: flex; justify-content: space-between; gap: .5rem; color: #cfd6e2; font-size: .62rem; font-weight: 600; line-height: 1.4; }
+.cl-abuse-res-top b { color: #fff; font-variant-numeric: tabular-nums; }
+.cl-abuse-res-bar { height: .32rem; margin-top: .22rem; border-radius: 99px; background: rgba(255, 255, 255, .08); overflow: hidden; }
+.cl-abuse-res-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #9dff3c, #5fcf00); transition: width .3s; }
+
+/* admin abuse: player-side message / poll / confetti */
+.cl-abuse-msg { position: fixed; inset: 0; z-index: 95; display: flex; align-items: center; justify-content: center; padding: 1rem; pointer-events: none; }
+.cl-abuse-msg[hidden] { display: none !important; }
+.cl-abuse-msg-card {
+    position: relative;
+    max-width: min(92vw, 28rem);
+    padding: 1.05rem 1.5rem;
+    border: 1px solid rgba(114, 235, 0, .45);
+    border-radius: 1.1rem;
+    background: radial-gradient(110% 90% at 50% 0%, rgba(114, 235, 0, .14), transparent 60%), linear-gradient(180deg, #1a2232, #11151e);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .6);
+    pointer-events: auto;
+    animation: clAbusePop .28s ease-out;
+}
+.cl-abuse-msg-text { color: #fff; font: 800 clamp(1.05rem, 5vw, 1.45rem)/1.35 Unbounded, sans-serif; text-align: center; overflow-wrap: anywhere; }
+.cl-abuse-x {
+    position: absolute; top: .35rem; right: .35rem;
+    width: 1.6rem; height: 1.6rem;
+    border: 0; border-radius: 50%;
+    background: rgba(255, 255, 255, .08); color: #a3abba;
+    font: 700 .95rem/1 Unbounded, sans-serif; cursor: pointer;
+}
+.cl-abuse-x:hover { color: #fff; background: rgba(255, 255, 255, .16); }
+.cl-abuse-poll { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 95; width: min(92vw, 24rem); }
+.cl-abuse-poll[hidden] { display: none !important; }
+.cl-abuse-poll-card {
+    padding: 1.05rem 1.05rem 1rem;
+    border: 1px solid rgba(114, 235, 0, .32);
+    border-radius: 1.15rem;
+    background: radial-gradient(110% 80% at 100% 0%, rgba(114, 235, 0, .12), transparent 55%), linear-gradient(180deg, #1a2030, #10141d);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, .62);
+    font-family: Unbounded, sans-serif;
+    animation: clAbusePop .25s ease-out;
+}
+.cl-abuse-poll-badge {
+    display: inline-flex; align-items: center; height: 1.55rem; padding: 0 .6rem;
+    border: 1px solid rgba(114, 235, 0, .4); border-radius: 999px;
+    background: rgba(114, 235, 0, .1); color: #b9f585;
+    font-size: .54rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase;
+}
+.cl-abuse-poll-badge.ended { border-color: rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .06); color: #a3abba; }
+.cl-abuse-poll-text { margin: .55rem 0 .8rem; color: #fff; font-size: .9rem; font-weight: 800; line-height: 1.45; overflow-wrap: anywhere; }
+.cl-abuse-poll-opts { display: flex; flex-direction: column; gap: .42rem; }
+.cl-abuse-opt {
+    position: relative; display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+    width: 100%; min-height: 2.8rem; padding: 0 .85rem;
+    border: 1px solid rgba(255, 255, 255, .12); border-radius: .8rem;
+    background: rgba(255, 255, 255, .04); color: #eef3fb;
+    font: 700 .72rem/1.25 Unbounded, sans-serif; text-align: left; overflow: hidden;
+}
+.cl-abuse-opt.can-vote { cursor: pointer; }
+.cl-abuse-opt.can-vote:hover { border-color: rgba(114, 235, 0, .55); background: rgba(114, 235, 0, .1); }
+.cl-abuse-opt:disabled { opacity: 1; }
+.cl-abuse-opt-bar { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(111, 168, 255, .22); border-right: 1px solid rgba(111, 168, 255, .4); transition: width .35s ease; pointer-events: none; }
+.cl-abuse-opt.mine { border-color: rgba(114, 235, 0, .6); }
+.cl-abuse-opt.mine .cl-abuse-opt-bar { background: rgba(114, 235, 0, .22); border-right-color: rgba(114, 235, 0, .5); }
+.cl-abuse-opt-label { position: relative; z-index: 1; min-width: 0; overflow-wrap: anywhere; }
+.cl-abuse-opt-count { position: relative; z-index: 1; flex: none; color: #fff; font-variant-numeric: tabular-nums; }
+.cl-abuse-poll-foot { margin-top: .6rem; color: #8f99aa; font-size: .6rem; font-weight: 600; line-height: 1.5; text-align: center; }
+.cl-confetti-canvas { position: fixed; inset: 0; z-index: 300; pointer-events: none; }
+@keyframes clAbusePop {
+    from { transform: scale(.86); opacity: 0; }
+    to { transform: scale(1); opacity: 1; }
 }

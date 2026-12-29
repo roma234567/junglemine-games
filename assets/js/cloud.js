@@ -21,6 +21,8 @@
     var AUTH_KEY = 'jmclone.auth.v1';
     var DIRTY_KEY = 'jmclone.dirty';
     var HINT_KEY = 'jmclone.authHint';
+    var ABUSE_CONF_KEY = 'jmclone.abuse.confetti';
+    var ADMIN_REV_KEY = 'jmclone.adminRev.v1';
 
     var ls = null;
     try { ls = W.localStorage; } catch (e) { ls = null; }
@@ -222,6 +224,7 @@
 
     var bootDone = false, bootRunning = false, retryTimer = 0, loggingOut = false;
     var syncTimer = 0, syncing = false, syncQueued = false;
+    var remoteLock = false, metaBusy = false, metaNextAt = 0;
 
     C.onSave(function (s) {
         if (loggingOut) return;
@@ -237,11 +240,11 @@
         if (lsGet(DIRTY_KEY) === String(stamp)) lsDel(DIRTY_KEY);
     }
     function scheduleSync(ms) {
-        if (syncTimer || loggingOut) return;
+        if (syncTimer || loggingOut || remoteLock) return;
         syncTimer = W.setTimeout(function () { syncTimer = 0; syncNow(false); }, ms || 1200);
     }
     function syncNow(keepalive) {
-        if (loggingOut) return;
+        if (loggingOut || remoteLock) return;
         if (!bootDone && !keepalive) return;
         if (!curSession()) return;
         if (syncing) { syncQueued = true; return; }
@@ -263,6 +266,83 @@
         });
     }
 
+
+    /* ------------------------------------------------------------------ *
+     *  Admin edits: pull the row when admin_patch_player bumps admin_rev
+     * ------------------------------------------------------------------ */
+
+    function readRevMark() {
+        var raw = lsGet(ADMIN_REV_KEY);
+        if (!raw) return null;
+        try {
+            var m = JSON.parse(raw);
+            if (!m || typeof m !== 'object' || !m.uid) return null;
+            return { uid: String(m.uid), rev: (+m.rev) || 0 };
+        } catch (e) { return null; }
+    }
+    function writeRevMark(uid, rev) {
+        if (!uid) return;
+        lsSet(ADMIN_REV_KEY, JSON.stringify({ uid: String(uid), rev: (+rev) || 0 }));
+    }
+    function fetchMeta() {
+        return rpc('player_meta', {});
+    }
+    function applyRemoteState(uid, rev) {
+        remoteLock = true;
+        if (syncTimer) { W.clearTimeout(syncTimer); syncTimer = 0; }
+        return fetchRow().then(function (row) {
+            var remote = row && row.state && typeof row.state === 'object' ? row.state : null;
+            if (!remote) { remoteLock = false; return; }
+            C.setState(remote);
+            lsDel(DIRTY_KEY);
+            if (uid) writeRevMark(uid, rev);
+            try { W.location.reload(); } catch (e) { /* ignore */ }
+        }, function (e) {
+            remoteLock = false;
+            throw e;
+        });
+    }
+    function adminRevAtBoot() {
+        var s = curSession();
+        if (!s || !s.user || !s.user.id) return Promise.resolve(false);
+        var uid = s.user.id;
+        return fetchMeta().then(function (data) {
+            var rev = (data && +data.admin_rev) || 0;
+            var mark = readRevMark();
+            if (mark && mark.uid === uid && rev > (+mark.rev || 0)) {
+                return applyRemoteState(uid, rev).then(function () { return true; }, function () { return false; });
+            }
+            writeRevMark(uid, rev);
+            return false;
+        }, function () { return false; });
+    }
+    function adminRevTick() {
+        if (!bootDone || loggingOut || remoteLock || metaBusy) return;
+        if (doc && doc.visibilityState === 'hidden') return;
+        var s = curSession();
+        if (!s || !s.user || !s.user.id) return;
+        if (Date.now() < metaNextAt) return;
+        metaBusy = true;
+        var uid = s.user.id;
+        fetchMeta().then(function (data) {
+            metaBusy = false;
+            metaNextAt = 0;
+            var cur = curSession();
+            if (!cur || !cur.user || cur.user.id !== uid) return;
+            var rev = (data && +data.admin_rev) || 0;
+            var mark = readRevMark();
+            if (!mark || mark.uid !== uid) { writeRevMark(uid, rev); return; }
+            if (rev > (+mark.rev || 0)) {
+                applyRemoteState(uid, rev).then(function () { }, function () { /* retry next tick */ });
+            } else if (rev < (+mark.rev || 0)) {
+                writeRevMark(uid, rev);
+            }
+        }, function () {
+            metaBusy = false;
+            metaNextAt = Date.now() + 9000;
+        });
+    }
+
     // Cloud <-> local reconciliation, once per page load.
     function reconcile() {
         return fetchRow().then(function (row) {
@@ -275,7 +355,17 @@
             function pushLocal() {
                 var st = C.load();
                 return pushState(st, false).then(function (ok) {
-                    if (ok) clearDirtyIf(String(st.savedAt || ''));
+                    if (ok) { clearDirtyIf(String(st.savedAt || '')); return; }
+                    // Rejected because an admin edited this player (admin_rev bumped):
+                    // pull the edited cloud row instead of keeping unsynced local state.
+                    var su = curSession();
+                    if (!su || !su.user || !su.user.id) return;
+                    return fetchMeta().then(function (meta) {
+                        var rev = (meta && +meta.admin_rev) || 0;
+                        if (rev > (+(st.adminRev) || 0)) {
+                            return applyRemoteState(su.user.id, rev).then(function () { return 'reloaded'; }, function () { });
+                        }
+                    }, function () { });
                 });
             }
 
@@ -304,6 +394,8 @@
         }
         if (lsGet(DIRTY_KEY)) scheduleSync(250);
         if (isSaved()) verifyAdmin();
+        abuseTick();
+        adminRevTick();
     }
     function scheduleBootRetry() {
         if (retryTimer) return;
@@ -318,6 +410,9 @@
         if (bootRunning || bootDone) return;
         bootRunning = true;
         getSession().then(function () {
+            return adminRevAtBoot();
+        }).then(function (forced) {
+            if (forced) return null;
             return reconcile();
         }).then(function () {
             bootRunning = false;
@@ -420,7 +515,8 @@
         tab: 'promo',
         msg: '', msgKind: '',
         players: null, promos: null,
-        playerQuery: '',
+        abuse: { current: undefined, json: '', loading: false, busy: false, reload: false, gen: 0 },
+        playerQuery: '', editPlayer: null,
         busy: false, opening: false,
         verified: false, verifiedFor: ''
     };
@@ -441,6 +537,14 @@
         promo_bad_uses: 'Лимит активаций — от 1 до 1 000 000.',
         promo_bad_expires: 'Срок действия должен быть в будущем.',
         promo_exists: 'Такой промокод уже существует.',
+        abuse_bad_text: 'Введите текст от 1 до 300 символов.',
+        abuse_bad_options: 'Ответы для опроса: от 2 до 6 вариантов через запятую, каждый до 60 символов, без повторов.',
+        abuse_bad_kind: 'Неизвестный тип рассылки.',
+        abuse_not_found: 'Опрос уже удалён.',
+        abuse_not_poll: 'Это не опрос.',
+        abuse_not_active: 'Опрос уже завершён.',
+        abuse_already_voted: 'Вы уже проголосовали.',
+        abuse_bad_option: 'Такого варианта ответа нет.',
         player_not_found: 'Игрок не найден — возможно, аккаунт уже удалён.',
         cannot_delete_self: 'Нельзя удалить собственный аккаунт.'
     };
@@ -545,6 +649,308 @@
         }, 6000);
     }
 
+
+    /* ------------------------------------------------------------------ *
+     *  Admin abuse: global confetti, messages and polls (player side)
+     * ------------------------------------------------------------------ */
+
+    var ABUSE_POLL_MS = 2500;
+    var abuseUi = {
+        busy: false, failCount: 0, nextAt: 0,
+        confettiSeen: (+lsGet(ABUSE_CONF_KEY)) || 0,
+        msgId: 0, msgSeen: {}, msgTimer: 0,
+        poll: null, pollVoting: false, pollHideTimer: 0
+    };
+
+    function capFirst(v) {
+        var s = String(v == null ? '' : v);
+        return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+    }
+
+    function injectAbuseOverlay() {
+        if (!doc || byId('clAbuseRoot')) return;
+        var wrap = doc.createElement('div');
+        wrap.id = 'clAbuseRoot';
+        wrap.innerHTML =
+            '<div class="cl-abuse-msg" id="clAbuseMsg" hidden role="status" aria-live="polite">' +
+                '<div class="cl-abuse-msg-card">' +
+                    '<button type="button" class="cl-abuse-x" data-abuse-msg-close aria-label="Скрыть">×</button>' +
+                    '<div class="cl-abuse-msg-text" id="clAbuseMsgText"></div>' +
+                '</div>' +
+            '</div>' +
+            '<div class="cl-abuse-poll" id="clAbusePoll" hidden>' +
+                '<div class="cl-abuse-poll-card" role="dialog" aria-modal="false" aria-labelledby="clAbusePollText">' +
+                    '<div class="cl-abuse-poll-badge" id="clAbusePollBadge">Опрос</div>' +
+                    '<div class="cl-abuse-poll-text" id="clAbusePollText"></div>' +
+                    '<div class="cl-abuse-poll-opts" id="clAbusePollOpts"></div>' +
+                    '<div class="cl-abuse-poll-foot" id="clAbusePollFoot"></div>' +
+                '</div>' +
+            '</div>';
+        doc.body.appendChild(wrap);
+        wrap.addEventListener('click', function (e) {
+            var t = e.target;
+            if (!t || !t.closest) return;
+            if (t.closest('[data-abuse-msg-close]')) { hideAbuseMessage(); return; }
+            var vb = t.closest('[data-abuse-vote]');
+            if (vb) {
+                var idx = parseInt(vb.getAttribute('data-abuse-vote'), 10);
+                if (idx >= 0) voteAbuse(idx);
+            }
+        });
+    }
+
+    function showAbuseMessage(ev) {
+        if (!doc || !ev) return;
+        if (abuseUi.msgSeen[ev.id]) return;
+        abuseUi.msgSeen[ev.id] = 1;
+        var box = byId('clAbuseMsg'), txt = byId('clAbuseMsgText');
+        if (!box || !txt) return;
+        abuseUi.msgId = ev.id;
+        txt.textContent = capFirst(ev.text);
+        box.hidden = false;
+        if (abuseUi.msgTimer) W.clearTimeout(abuseUi.msgTimer);
+        abuseUi.msgTimer = W.setTimeout(function () {
+            abuseUi.msgTimer = 0;
+            if (abuseUi.msgId === ev.id) hideAbuseMessage();
+        }, 9000);
+    }
+    function hideAbuseMessage() {
+        if (abuseUi.msgTimer) { W.clearTimeout(abuseUi.msgTimer); abuseUi.msgTimer = 0; }
+        abuseUi.msgId = 0;
+        var box = byId('clAbuseMsg');
+        if (box) box.hidden = true;
+    }
+
+    function hideAbusePoll() {
+        if (abuseUi.pollHideTimer) { W.clearTimeout(abuseUi.pollHideTimer); abuseUi.pollHideTimer = 0; }
+        abuseUi.poll = null;
+        abuseUi.pollVoting = false;
+        var box = byId('clAbusePoll');
+        if (box) box.hidden = true;
+    }
+
+    function onAbuseEvent(ev) {
+        if (!ev || typeof ev !== 'object') {
+            hideAbuseMessage();
+            if (abuseUi.poll) hideAbusePoll();
+            return;
+        }
+        if (ev.kind === 'message') {
+            if (!ev.active) return;
+            hideAbusePoll();
+            showAbuseMessage(ev);
+            return;
+        }
+        if (ev.kind !== 'poll') return;
+        hideAbuseMessage();
+        var cur = abuseUi.poll;
+        if (ev.active) {
+            if (cur && cur.id === ev.id) {
+                if (cur.endedShown) return;
+                var same = cur.my_vote === ev.my_vote &&
+                    JSON.stringify(cur.counts) === JSON.stringify(ev.counts) &&
+                    cur.total === ev.total && cur.active === ev.active;
+                if (same || abuseUi.pollVoting) return;
+                abuseUi.poll = ev;
+                renderAbusePoll();
+                return;
+            }
+            if (abuseUi.pollHideTimer) { W.clearTimeout(abuseUi.pollHideTimer); abuseUi.pollHideTimer = 0; }
+            abuseUi.poll = ev;
+            renderAbusePoll();
+            return;
+        }
+        // Poll just ended: show final results only to players who saw the poll.
+        if (cur && cur.id === ev.id) {
+            if (cur.endedShown) return;
+            ev.endedShown = true;
+            abuseUi.poll = ev;
+            renderAbusePoll();
+            if (abuseUi.pollHideTimer) W.clearTimeout(abuseUi.pollHideTimer);
+            abuseUi.pollHideTimer = W.setTimeout(function () {
+                abuseUi.pollHideTimer = 0;
+                if (abuseUi.poll && abuseUi.poll.id === ev.id && !abuseUi.poll.active) hideAbusePoll();
+            }, 7000);
+        }
+    }
+
+    function renderAbusePoll() {
+        var p = abuseUi.poll;
+        var box = byId('clAbusePoll'), optsEl = byId('clAbusePollOpts'), textEl = byId('clAbusePollText'),
+            footEl = byId('clAbusePollFoot'), badge = byId('clAbusePollBadge');
+        if (!box) return;
+        if (!p) { box.hidden = true; return; }
+        box.hidden = false;
+        var active = !!p.active;
+        var voted = p.my_vote != null;
+        var showRes = !active || voted;
+        var options = Array.isArray(p.options) ? p.options : [];
+        var counts = Array.isArray(p.counts) ? p.counts : [];
+        var total = 0;
+        for (var k = 0; k < counts.length; k++) total += (+counts[k]) || 0;
+        if (p.total != null) total = +p.total || total;
+        if (textEl) textEl.textContent = capFirst(p.text);
+        if (badge) {
+            badge.textContent = active ? 'Опрос' : 'Опрос завершён';
+            badge.className = 'cl-abuse-poll-badge' + (active ? '' : ' ended');
+        }
+        var html = '';
+        for (var i = 0; i < options.length; i++) {
+            var c = (+counts[i]) || 0;
+            var pct = total > 0 ? Math.round(c * 100 / total) : 0;
+            var mine = voted && +p.my_vote === i;
+            var canVote = active && !voted && !abuseUi.pollVoting;
+            var cls = 'cl-abuse-opt' + (mine ? ' mine' : '') + (showRes ? ' has-res' : '') + (canVote ? ' can-vote' : '');
+            html += '<button type="button" class="' + cls + '"' +
+                (canVote ? ' data-abuse-vote="' + i + '"' : ' disabled') + '>' +
+                '<span class="cl-abuse-opt-bar" style="width:' + (showRes ? pct : 0) + '%"></span>' +
+                '<span class="cl-abuse-opt-label">' + escH(options[i]) + '</span>' +
+                (showRes ? '<span class="cl-abuse-opt-count">' + c + '</span>' : '') +
+            '</button>';
+        }
+        if (optsEl) optsEl.innerHTML = html;
+        var foot = '';
+        if (!active) foot = 'Голосов: ' + total;
+        else if (voted) foot = 'Ваш ответ: ' + String(options[+p.my_vote] != null ? options[+p.my_vote] : '') + ' · Голосов: ' + total;
+        else foot = abuseUi.pollVoting ? 'Отправляем…' : 'Выберите один вариант';
+        if (footEl) footEl.textContent = foot;
+    }
+
+    function voteAbuse(idx) {
+        var p = abuseUi.poll;
+        if (!p || !p.active || p.my_vote != null || abuseUi.pollVoting) return;
+        var options = Array.isArray(p.options) ? p.options : [];
+        if (idx < 0 || idx >= options.length) return;
+        abuseUi.pollVoting = true;
+        renderAbusePoll();
+        rpc('abuse_vote', { p_id: p.id, p_option: idx }).then(function (data) {
+            abuseUi.pollVoting = false;
+            if (data && typeof data === 'object' && data.id && abuseUi.poll && abuseUi.poll.id === data.id) {
+                abuseUi.poll = data;
+            }
+            renderAbusePoll();
+        }, function (err) {
+            abuseUi.pollVoting = false;
+            var raw = String((err && err.msg) || '').toLowerCase();
+            if (raw.indexOf('abuse_already_voted') >= 0) toast('Вы уже проголосовали.', 'info');
+            else if (raw.indexOf('abuse_not_active') >= 0 || raw.indexOf('abuse_not_found') >= 0) toast('Опрос уже завершён.', 'info');
+            else toast(rpcErrText(err), 'bad');
+            renderAbusePoll();
+            abuseTick();
+        });
+    }
+
+    function handleAbuse(data) {
+        if (!data || typeof data !== 'object') return;
+        var conf = Array.isArray(data.confetti) ? data.confetti : [];
+        var maxId = 0;
+        for (var i = 0; i < conf.length; i++) { var n = (+conf[i]) || 0; if (n > maxId) maxId = n; }
+        if (maxId > 0) {
+            if (maxId > abuseUi.confettiSeen) abuseUi.confettiSeen = maxId;
+            lsSet(ABUSE_CONF_KEY, String(abuseUi.confettiSeen));
+            fireConfetti();
+        }
+        onAbuseEvent(data.event && typeof data.event === 'object' ? data.event : null);
+    }
+
+    function abuseTick() {
+        if (!bootDone || loggingOut || !curSession()) return;
+        if (doc && doc.visibilityState === 'hidden') return;
+        if (abuseUi.busy) return;
+        if (Date.now() < abuseUi.nextAt) return;
+        abuseUi.busy = true;
+        var after = Math.max((+lsGet(ABUSE_CONF_KEY)) || 0, abuseUi.confettiSeen || 0);
+        rpc('abuse_poll', { p_confetti_after: after }).then(function (data) {
+            abuseUi.busy = false;
+            abuseUi.failCount = 0;
+            abuseUi.nextAt = 0;
+            handleAbuse(data);
+        }, function () {
+            abuseUi.busy = false;
+            abuseUi.failCount = Math.min(5, abuseUi.failCount + 1);
+            abuseUi.nextAt = Date.now() + Math.min(30000, ABUSE_POLL_MS * Math.pow(2, abuseUi.failCount));
+        });
+    }
+
+    function fireConfetti() {
+        if (!doc || !doc.body) return;
+        try {
+            var vw = W.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360;
+            var vh = W.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 640;
+            var cv = doc.createElement('canvas');
+            cv.className = 'cl-confetti-canvas';
+            var dpr = Math.min(2, W.devicePixelRatio || 1);
+            cv.width = Math.floor(vw * dpr);
+            cv.height = Math.floor(vh * dpr);
+            cv.style.width = vw + 'px';
+            cv.style.height = vh + 'px';
+            doc.body.appendChild(cv);
+            var ctx = cv.getContext('2d');
+            if (!ctx) { if (cv.parentNode) cv.parentNode.removeChild(cv); return; }
+            ctx.scale(dpr, dpr);
+            var colors = ['#9dff3c', '#5fcf00', '#ffd23c', '#ff7a45', '#4fa8ff', '#c86bff', '#ff5a8a', '#ffffff'];
+            var count = vw < 500 ? 130 : 200;
+            var parts = [];
+            for (var i = 0; i < count; i++) {
+                var ang = Math.random() * Math.PI * 2;
+                var spd = 240 + Math.random() * 560;
+                parts.push({
+                    x: vw / 2, y: vh / 2,
+                    vx: Math.cos(ang) * spd,
+                    vy: Math.sin(ang) * spd - 140,
+                    w: 5 + Math.random() * 6,
+                    h: 8 + Math.random() * 8,
+                    rot: Math.random() * Math.PI * 2,
+                    vr: (Math.random() - 0.5) * 14,
+                    color: colors[(Math.random() * colors.length) | 0],
+                    round: Math.random() < 0.25,
+                    drag: 0.985 + Math.random() * 0.012
+                });
+            }
+            var started = 0, last = 0, dur = 3600;
+            function frame(ts) {
+                if (!started) { started = ts; last = ts; }
+                var dt = Math.min(0.05, Math.max(0, (ts - last) / 1000));
+                last = ts;
+                var t = ts - started;
+                ctx.clearRect(0, 0, vw, vh);
+                for (var i = 0; i < parts.length; i++) {
+                    var p = parts[i];
+                    p.vy += 640 * dt;
+                    p.vx *= Math.pow(p.drag, dt * 60);
+                    p.vy *= Math.pow(0.992, dt * 60);
+                    p.x += p.vx * dt;
+                    p.y += p.vy * dt;
+                    p.rot += p.vr * dt;
+                    var alpha = t > dur - 700 ? Math.max(0, (dur - t) / 700) : 1;
+                    if (p.y > vh + 40) alpha = 0;
+                    if (alpha <= 0) continue;
+                    ctx.save();
+                    ctx.globalAlpha = alpha;
+                    ctx.translate(p.x, p.y);
+                    ctx.rotate(p.rot);
+                    ctx.fillStyle = p.color;
+                    if (p.round) {
+                        ctx.beginPath();
+                        ctx.arc(0, 0, p.w * 0.62, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else {
+                        var sc = Math.abs(Math.cos(p.rot * 1.3));
+                        ctx.fillRect(-p.w / 2, -p.h / 2 * sc, p.w, p.h * sc + 0.6);
+                    }
+                    ctx.restore();
+                }
+                if (t < dur) {
+                    W.requestAnimationFrame(frame);
+                } else if (cv.parentNode) {
+                    cv.parentNode.removeChild(cv);
+                }
+            }
+            if (W.requestAnimationFrame) W.requestAnimationFrame(frame);
+            else W.setTimeout(function () { frame(16); }, 16);
+        } catch (e) { /* ignore */ }
+    }
+
     function promoMsg(text, kind) {
         var el = byId('clPromoMsg');
         if (!el) return;
@@ -640,7 +1046,12 @@
         }).then(function (row) {
             var remote = row && row.state && typeof row.state === 'object' ? row.state : null;
             adminUi.busy = false;
-            if (remote) { C.setState(remote); lsDel(DIRTY_KEY); }
+            if (remote) {
+                C.setState(remote);
+                lsDel(DIRTY_KEY);
+                var su = curSession();
+                if (su && su.user && su.user.id && remote.adminRev != null) writeRevMark(su.user.id, +remote.adminRev || 0);
+            }
             toast('Готово! Перезагружаем страницу…', 'good');
             W.setTimeout(function () { try { W.location.reload(); } catch (e) { /* ignore */ } }, 350);
         }, function (err) {
@@ -700,6 +1111,7 @@
         }
         injectAuthModal();
         injectAdminModal();
+        injectAbuseOverlay();
         updateAuthBtn();
     }
     function injectAuthModal() {
@@ -1090,6 +1502,7 @@
             '<div class="cl-admin-tabs" role="tablist">' +
                 '<button type="button" role="tab" data-admin-tab="promo" class="' + (adminUi.tab === 'promo' ? 'on' : '') + '">Промокоды</button>' +
                 '<button type="button" role="tab" data-admin-tab="players" class="' + (adminUi.tab === 'players' ? 'on' : '') + '">Игроки</button>' +
+                '<button type="button" role="tab" data-admin-tab="abuse" class="' + (adminUi.tab === 'abuse' ? 'on' : '') + '">Абьюз</button>' +
                 '<button type="button" role="tab" data-admin-tab="self" class="' + (adminUi.tab === 'self' ? 'on' : '') + '">Подкрутка</button>' +
             '</div>' +
             '<div class="cl-admin-msg' + (adminUi.msgKind === 'bad' ? ' bad' : '') + '" id="clAdminMsg"' + (adminUi.msg ? '' : ' hidden') + '>' + escH(adminUi.msg) + '</div>';
@@ -1100,6 +1513,7 @@
         var inner;
         if (adminUi.tab === 'players') inner = playersTabHtml();
         else if (adminUi.tab === 'self') inner = selfTabHtml();
+        else if (adminUi.tab === 'abuse') inner = abuseTabHtml();
         else inner = promoTabHtml();
         body.innerHTML = adminHeaderHtml() + '<div class="cl-admin-tabbody">' + inner + '</div>';
     }
@@ -1176,13 +1590,14 @@
         if (!p.online) chips += '<i class="cl-admin-chip off">' + escH(fmtAgo(p.updated_at)) + '</i>';
         if (p.is_guest) chips += '<i class="cl-admin-chip guest">гость</i>';
         if (self) chips += '<i class="cl-admin-chip you">это вы</i>';
-        return '<div class="cl-admin-card cl-player-card" data-psearch="' + escH(hay) + '"' + (show ? '' : ' hidden') + '>' +
+        return '<div class="cl-admin-card cl-player-card" data-psearch="' + escH(hay) + '" data-p-edit="' + escH(p.id) + '"' + (show ? '' : ' hidden') + '>' +
             '<div class="cl-admin-card-top">' +
                 '<span class="cl-player-ava">' + escH(ch) + '</span>' +
                 '<div class="cl-player-who"><b>' + escH(name) + '</b><div class="cl-admin-chips">' + chips + '</div></div>' +
             '</div>' +
             '<div class="cl-admin-card-meta">' + meta.join(' · ') + '</div>' +
             '<div class="cl-admin-card-actions">' +
+                '<button type="button" class="cl-admin-btn" data-p-edit-btn="' + escH(p.id) + '">Изменить баланс и удачу</button>' +
                 (!self ? '<button type="button" class="cl-admin-btn danger" data-p-del="' + escH(p.id) + '" data-p-label="' + escH(name) + '">Удалить аккаунт</button>' : '') +
             '</div>' +
         '</div>';
@@ -1205,7 +1620,55 @@
         return '<div class="cl-admin-summary" id="clAdminPlayersSum">' + playersSummaryText(shown, q) + '</div>' +
                '<div class="cl-admin-list" id="clAdminPlayersList">' + cards + emptyHtml + '</div>';
     }
+    function findPlayer(id) {
+        var list = adminUi.players || [];
+        for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+        return null;
+    }
+    function playerEditHtml(p) {
+        var s = curSession();
+        var self = !!(s && s.user && s.user.id === p.id);
+        var name = p.email ? p.email : 'Гость';
+        var bal = Math.max(0, Math.floor(+p.balance || 0));
+        var luck = Math.max(0, Math.min(1000, Math.round((+p.luck || 0) * 10) / 10));
+        var presets = [0, 100, 250, 500, 1000];
+        var presetBtns = '';
+        for (var i = 0; i < presets.length; i++) {
+            presetBtns += '<button type="button" class="cl-admin-btn' + (luck === presets[i] ? ' on' : '') + '" data-p-luck="' + presets[i] + '">' + presets[i] + '</button>';
+        }
+        return '<div class="cl-admin-toolbar">' +
+                '<button type="button" class="cl-admin-btn" data-p-edit-back>← Все игроки</button>' +
+                '<button type="button" class="cl-admin-btn" data-admin-refresh>Обновить</button>' +
+            '</div>' +
+            '<div class="cl-admin-selfcard">' +
+                '<div class="cl-crow big"><span>Игрок</span><b class="cl-pedit-name">' + escH(name) + (self ? ' (вы)' : '') + '</b></div>' +
+                '<div class="cl-crow big"><span>Баланс</span><b>' + fmtInt(p.balance) + '</b></div>' +
+                '<div class="cl-crow big"><span>Удача</span><b>' + fmtLuck(p.luck) + '</b></div>' +
+            '</div>' +
+            '<form class="cl-admin-form" id="clAdminPlayerEditForm" novalidate>' +
+                '<label class="cl-auth-field"><span>Баланс сапфиров</span>' +
+                    '<input class="cl-auth-input" name="balance" type="number" inputmode="numeric" min="0" step="1" value="' + escH(bal) + '" autocomplete="off">' +
+                '</label>' +
+                '<div class="cl-admin-quick"><span>Начислить:</span>' +
+                    '<button type="button" class="cl-admin-btn" data-p-give="1000">+1 000</button>' +
+                    '<button type="button" class="cl-admin-btn" data-p-give="10000">+10 000</button>' +
+                    '<button type="button" class="cl-admin-btn" data-p-give="100000">+100 000</button>' +
+                    '<button type="button" class="cl-admin-btn" data-p-give="1000000">+1 000 000</button>' +
+                '</div>' +
+                '<label class="cl-auth-field"><span>Удача (0–1000)</span>' +
+                    '<input class="cl-auth-input" name="luck" type="number" inputmode="decimal" min="0" max="1000" step="10" value="' + escH(luck) + '" autocomplete="off">' +
+                '</label>' +
+                '<div class="cl-admin-quick"><span>Пресеты:</span>' + presetBtns + '</div>' +
+                '<button type="submit" class="cl-auth-submit cl-admin-submit" id="clAdminPlayerEditSubmit">Сохранить</button>' +
+            '</form>' +
+            '<p class="cl-admin-note">Изменения применятся у игрока автоматически: его страница обновится в течение нескольких секунд (баланс и удача подтянутся из облака).</p>';
+    }
     function playersTabHtml() {
+        if (adminUi.editPlayer) {
+            var ed = findPlayer(adminUi.editPlayer);
+            if (ed) return playerEditHtml(ed);
+            adminUi.editPlayer = null;
+        }
         return '<div class="cl-admin-toolbar">' +
                 '<input class="cl-auth-input cl-admin-search" id="clAdminPlayerSearch" type="search" placeholder="Поиск по email или id" value="' + escH(adminUi.playerQuery || '') + '" autocomplete="off" spellcheck="false" aria-label="Поиск игрока">' +
                 '<button type="button" class="cl-admin-btn" data-admin-refresh>Обновить</button>' +
@@ -1274,6 +1737,200 @@
             '</div>';
     }
 
+
+    /* ------------------------- Admin abuse tab ------------------------- */
+
+    function abuseCurrentHtml() {
+        var cur = adminUi.abuse.current;
+        if (cur === undefined) return '<p class="cl-admin-note">Загружаем…</p>';
+        if (!cur) return '<p class="cl-admin-note">Сейчас игрокам ничего не показывается.</p>';
+        if (cur.kind === 'poll') {
+            var opts = Array.isArray(cur.options) ? cur.options : [];
+            var counts = Array.isArray(cur.counts) ? cur.counts : [];
+            var total = +cur.total || 0;
+            var rows = '';
+            for (var i = 0; i < opts.length; i++) {
+                var c = (+counts[i]) || 0;
+                var pct = total > 0 ? Math.round(c * 100 / total) : 0;
+                rows += '<div class="cl-abuse-res">' +
+                    '<div class="cl-abuse-res-top"><span>' + escH(opts[i]) + '</span><b>' + c + '</b></div>' +
+                    '<div class="cl-abuse-res-bar"><i style="width:' + pct + '%"></i></div>' +
+                '</div>';
+            }
+            return '<div class="cl-admin-card">' +
+                '<div class="cl-admin-card-top"><b class="cl-abuse-q">' + escH(capFirst(cur.text)) + '</b><i class="cl-admin-chip online">опрос идёт</i></div>' +
+                '<div class="cl-admin-card-meta">Голосов: <b>' + total + '</b></div>' +
+                '<div class="cl-abuse-res-list">' + rows + '</div>' +
+                '<div class="cl-admin-card-actions">' +
+                    '<button type="button" class="cl-admin-btn danger" data-abuse-end="' + cur.id + '">Завершить опрос</button>' +
+                '</div>' +
+            '</div>';
+        }
+        if (cur.kind === 'message') {
+            return '<div class="cl-admin-card">' +
+                '<div class="cl-admin-card-top"><b class="cl-abuse-q">' + escH(capFirst(cur.text)) + '</b><i class="cl-admin-chip ok">сообщение</i></div>' +
+                '<div class="cl-admin-card-meta">Показывается игрокам онлайн (до 30 секунд).</div>' +
+                '<div class="cl-admin-card-actions">' +
+                    '<button type="button" class="cl-admin-btn danger" data-abuse-end="' + cur.id + '">Убрать сообщение</button>' +
+                '</div>' +
+            '</div>';
+        }
+        return '';
+    }
+
+    function abuseTabHtml() {
+        return '<div class="cl-admin-section-title cl-abuse-first">Конфети</div>' +
+            '<p class="cl-admin-note">У всех игроков онлайн из центра экрана разлетятся конфети — один раз.</p>' +
+            '<button type="button" class="cl-admin-btn accent cl-admin-abuse-confetti" data-abuse-confetti>Конфети</button>' +
+            '<div class="cl-admin-section-title">Сообщение или опрос</div>' +
+            '<form class="cl-admin-form" id="clAdminAbuseForm" novalidate>' +
+                '<label class="cl-auth-field"><span>Текст</span>' +
+                    '<input class="cl-auth-input" name="text" maxlength="300" placeholder="Например: Привет" autocomplete="off">' +
+                '</label>' +
+                '<label class="cl-auth-field"><span>Ответы для опроса (через запятую)</span>' +
+                    '<input class="cl-auth-input" name="answers" maxlength="300" placeholder="Например: да, нет" autocomplete="off">' +
+                '</label>' +
+                '<p class="cl-admin-note">Ответы пустые — игроки увидят сообщение. Ответы заполнены — появится опрос: игроки выберут вариант, а вы завершите его кнопкой.</p>' +
+                '<button type="submit" class="cl-auth-submit cl-admin-submit" id="clAdminAbuseSubmit">Отправить</button>' +
+            '</form>' +
+            '<div class="cl-admin-section-title">Сейчас у игроков</div>' +
+            '<div id="clAdminAbuseCurrent" class="cl-admin-list">' + abuseCurrentHtml() + '</div>';
+    }
+
+    function setAbuseCurrent(ev) {
+        var ab = adminUi.abuse;
+        ab.current = ev || null;
+        var json = JSON.stringify(ab.current);
+        if (ab.json === json) return;
+        ab.json = json;
+        var el = byId('clAdminAbuseCurrent');
+        if (el) el.innerHTML = abuseCurrentHtml();
+        else if (adminUi.tab === 'abuse') renderAdminModal();
+    }
+
+    function loadAbuseAdmin() {
+        var ab = adminUi.abuse;
+        if (ab.loading) { ab.reload = true; return; }
+        ab.loading = true;
+        var gen = ab.gen;
+        rpc('admin_abuse_state', {}).then(function (data) {
+            ab.loading = false;
+            if (ab.gen === gen && !ab.busy) setAbuseCurrent(data && data.event ? data.event : null);
+            if (ab.reload) { ab.reload = false; loadAbuseAdmin(); }
+        }, function (err) {
+            ab.loading = false;
+            if (ab.gen === gen) {
+                if (ab.current === undefined) setAbuseCurrent(null);
+                setAdminMsg(rpcErrText(err), 'bad');
+            }
+            if (ab.reload) { ab.reload = false; loadAbuseAdmin(); }
+        });
+    }
+
+    function sendAbuseConfetti() {
+        var ab = adminUi.abuse;
+        if (ab.busy) return;
+        ab.busy = true;
+        setAdminMsg('', '');
+        rpc('admin_abuse_send', { p_kind: 'confetti' }).then(function (data) {
+            ab.busy = false;
+            ab.gen++;
+            var cid = data && data.id ? +data.id : 0;
+            if (cid > 0) {
+                if (cid > abuseUi.confettiSeen) abuseUi.confettiSeen = cid;
+                lsSet(ABUSE_CONF_KEY, String(Math.max(cid, abuseUi.confettiSeen)));
+                fireConfetti();
+            }
+            setAdminMsg('Конфети запущены у всех игроков онлайн.', 'good');
+        }, function (err) {
+            ab.busy = false;
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
+
+    function parseAbuseAnswers(raw) {
+        var txt = String(raw == null ? '' : raw).trim();
+        if (!txt) return { list: [], empty: true };
+        var parts = txt.split(/[,;\n\r]+/);
+        var list = [];
+        for (var i = 0; i < parts.length; i++) {
+            var part = parts[i].trim();
+            if (part) list.push(part);
+        }
+        return { list: list, empty: false };
+    }
+
+    function submitAbuse(form) {
+        var ab = adminUi.abuse;
+        if (ab.busy) return;
+        var text = String((form.elements.text && form.elements.text.value) || '').trim();
+        var answersRaw = String((form.elements.answers && form.elements.answers.value) || '');
+        if (!text) { setAdminMsg('Введите текст сообщения или вопроса.', 'bad'); return; }
+        if (text.length > 300) { setAdminMsg('Текст: не больше 300 символов.', 'bad'); return; }
+        var parsed = parseAbuseAnswers(answersRaw);
+        var kind = 'message', opts = null;
+        if (!parsed.empty) {
+            if (parsed.list.length < 2) { setAdminMsg('Для опроса укажите минимум два ответа через запятую: например, «да, нет».', 'bad'); return; }
+            if (parsed.list.length > 6) { setAdminMsg('Для опроса можно не больше 6 ответов.', 'bad'); return; }
+            var seen = {};
+            for (var i = 0; i < parsed.list.length; i++) {
+                if (parsed.list[i].length > 60) { setAdminMsg('Каждый ответ — не длиннее 60 символов.', 'bad'); return; }
+                var key = parsed.list[i].toLowerCase();
+                if (seen[key]) { setAdminMsg('Ответы не должны повторяться.', 'bad'); return; }
+                seen[key] = 1;
+            }
+            kind = 'poll';
+            opts = parsed.list;
+        }
+        ab.busy = true;
+        var btn = byId('clAdminAbuseSubmit');
+        if (btn) { btn.disabled = true; btn.textContent = kind === 'poll' ? 'Запускаем опрос…' : 'Отправляем…'; }
+        setAdminMsg('', '');
+        var args = { p_kind: kind, p_text: text };
+        if (opts) args.p_options = opts;
+        rpc('admin_abuse_send', args).then(function () {
+            ab.busy = false;
+            ab.gen++;
+            if (btn) { btn.disabled = false; btn.textContent = 'Отправить'; }
+            try { form.reset(); } catch (e) { /* ignore */ }
+            setAdminMsg(kind === 'poll' ? 'Опрос запущен у всех игроков онлайн.' : 'Сообщение отправлено всем игрокам онлайн.', 'good');
+            loadAbuseAdmin();
+        }, function (err) {
+            ab.busy = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'Отправить'; }
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
+
+    function endAbuse(id) {
+        var ab = adminUi.abuse;
+        if (ab.busy) return;
+        ab.busy = true;
+        var args = {};
+        if (id) args.p_id = id;
+        rpc('admin_abuse_end', args).then(function (data) {
+            ab.busy = false;
+            ab.gen++;
+            var ev = data && data.event ? data.event : null;
+            if (ev && ev.kind === 'poll') {
+                var opts = Array.isArray(ev.options) ? ev.options : [];
+                var cnt = Array.isArray(ev.counts) ? ev.counts : [];
+                var parts = [];
+                for (var i = 0; i < opts.length; i++) parts.push(opts[i] + ' — ' + ((+cnt[i]) || 0));
+                setAdminMsg('Опрос завершён. Голосов: ' + (+ev.total || 0) + (parts.length ? ' (' + parts.join(', ') + ')' : '') + '.', 'good');
+            } else if (ev && ev.kind === 'message') {
+                setAdminMsg('Сообщение убрано.', 'good');
+            } else {
+                setAdminMsg('Уже неактивно.', 'good');
+            }
+            setAbuseCurrent(null);
+            loadAbuseAdmin();
+        }, function (err) {
+            ab.busy = false;
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
+
     function loadPromos() {
         return rpc('admin_list_promos', {}).then(function (rows) {
             adminUi.promos = Array.isArray(rows) ? rows : [];
@@ -1292,7 +1949,7 @@
             adminUi.players = Array.isArray(rows) ? rows : [];
             var wrap = byId('clAdminPlayersWrap');
             if (wrap) wrap.innerHTML = playersWrapHtml();
-            else if (adminUi.tab === 'players') renderAdminModal();
+            else if (adminUi.tab === 'players' && adminUi.editPlayer) renderAdminModal();
         }, function (err) {
             if (!adminUi.players) adminUi.players = [];
             setAdminMsg(rpcErrText(err), 'bad');
@@ -1301,17 +1958,22 @@
         });
     }
     function setAdminTab(tab) {
-        if (tab !== 'promo' && tab !== 'players' && tab !== 'self') tab = 'promo';
+        if (tab !== 'promo' && tab !== 'players' && tab !== 'self' && tab !== 'abuse') tab = 'promo';
         adminUi.tab = tab;
         adminUi.msg = ''; adminUi.msgKind = '';
         setAdminMsg('', '');
+        if (tab === 'abuse') {
+            adminUi.abuse = { current: undefined, json: '', loading: false, busy: false, reload: false, gen: (adminUi.abuse.gen || 0) + 1 };
+        }
         renderAdminModal();
         if (tab === 'promo') loadPromos();
         else if (tab === 'players') loadPlayers();
+        else if (tab === 'abuse') loadAbuseAdmin();
     }
     function adminRefreshTab() {
         if (adminUi.tab === 'players') loadPlayers();
         else if (adminUi.tab === 'promo') loadPromos();
+        else if (adminUi.tab === 'abuse') loadAbuseAdmin();
         else renderAdminModal();
     }
     function openAdminModal() {
@@ -1336,6 +1998,8 @@
             adminUi.msg = ''; adminUi.msgKind = '';
             adminUi.players = null; adminUi.promos = null;
             adminUi.playerQuery = '';
+            adminUi.editPlayer = null;
+            adminUi.abuse = { current: undefined, json: '', loading: false, busy: false, reload: false, gen: (adminUi.abuse.gen || 0) + 1 };
             renderAdminModal();
             var m = byId('clAdmin');
             if (m) m.hidden = false;
@@ -1405,6 +2069,11 @@
                 adminUi.players = out;
             }
             setAdminMsg('Аккаунт ' + (label || '') + ' удалён.', 'good');
+            if (adminUi.editPlayer === id) {
+                adminUi.editPlayer = null;
+                if (adminUi.tab === 'players') renderAdminModal();
+                return;
+            }
             var wrap = byId('clAdminPlayersWrap');
             if (wrap) wrap.innerHTML = playersWrapHtml();
         }, function (err) {
@@ -1458,12 +2127,61 @@
             setAdminMsg(rpcErrText(err), 'bad');
         });
     }
+
+    function submitPlayerEdit(form) {
+        if (adminUi.busy) return;
+        var id = adminUi.editPlayer;
+        var p = findPlayer(id);
+        if (!p) { setAdminMsg('Игрок не найден — обновите список.', 'bad'); return; }
+        var bRaw = String((form.elements.balance && form.elements.balance.value) || '').trim().replace(/[\s\u00a0]/g, '').replace(',', '.');
+        var lRaw = String((form.elements.luck && form.elements.luck.value) || '').trim().replace(',', '.');
+        var bal = Number(bRaw);
+        if (bRaw === '' || !isFinite(bal) || bal < 0 || Math.floor(bal) !== bal || bal > 9000000000000000) {
+            setAdminMsg('Баланс: целое число от 0.', 'bad');
+            return;
+        }
+        var luck = Number(lRaw);
+        if (lRaw === '' || !isFinite(luck) || luck < 0 || luck > 1000) {
+            setAdminMsg('Удача: число от 0 до 1000.', 'bad');
+            return;
+        }
+        luck = Math.round(luck * 10) / 10;
+        adminUi.busy = true;
+        var btn = byId('clAdminPlayerEditSubmit');
+        if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем…'; }
+        setAdminMsg('', '');
+        var s = curSession();
+        var isSelf = !!(s && s.user && s.user.id === id);
+        rpc('admin_patch_player', { p_id: id, p_balance: bal, p_luck: luck }).then(function () {
+            adminUi.busy = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'Сохранить'; }
+            var name = p.email || 'Гость';
+            setAdminMsg('Сохранено: ' + name + ' — баланс ' + fmtInt(bal) + ', удача ' + fmtLuck(luck) + '.', 'good');
+            if (isSelf) {
+                adminSelfPatch({ setBalance: bal, luck: luck });
+                return;
+            }
+            loadPlayers().then(function () {
+                if (adminUi.tab === 'players' && adminUi.editPlayer === id) renderAdminModal();
+            });
+        }, function (err) {
+            adminUi.busy = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'Сохранить'; }
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
     function onAdminSubmit(e) {
         var form = e.target;
         if (!form) return;
         if (form.id === 'clAdminPromoForm') {
             e.preventDefault();
             submitPromo(form);
+        } else if (form.id === 'clAdminAbuseForm') {
+            e.preventDefault();
+            submitAbuse(form);
+        } else if (form.id === 'clAdminPlayerEditForm') {
+            e.preventDefault();
+            submitPlayerEdit(form);
         } else if (form.id === 'clAdminGiveForm') {
             e.preventDefault();
             var amount = parseAmount(form.elements.amount && form.elements.amount.value);
@@ -1478,12 +2196,43 @@
         var tabBtn = t.closest('[data-admin-tab]');
         if (tabBtn) { if (!adminUi.busy) setAdminTab(tabBtn.getAttribute('data-admin-tab')); return; }
         if (t.closest('[data-admin-refresh]')) { setAdminMsg('', ''); loadPlayers(); return; }
+        if (t.closest('[data-abuse-confetti]')) { sendAbuseConfetti(); return; }
+        var abEnd = t.closest('[data-abuse-end]');
+        if (abEnd) { endAbuse(parseInt(abEnd.getAttribute('data-abuse-end'), 10)); return; }
         var cp = t.closest('[data-promo-copy]');
         if (cp) { copyText(cp.getAttribute('data-promo-copy')); return; }
         var pd = t.closest('[data-promo-del]');
         if (pd) { delPromo(pd.getAttribute('data-promo-del')); return; }
         var del = t.closest('[data-p-del]');
         if (del) { delPlayer(del.getAttribute('data-p-del'), del.getAttribute('data-p-label')); return; }
+        if (t.closest('[data-p-edit-back]')) { adminUi.editPlayer = null; setAdminMsg('', ''); renderAdminModal(); return; }
+        var editBtn = t.closest('[data-p-edit]');
+        if (editBtn) {
+            var pid = editBtn.getAttribute('data-p-edit');
+            if (adminUi.players && findPlayer(pid)) {
+                adminUi.editPlayer = pid;
+                setAdminMsg('', '');
+                renderAdminModal();
+            }
+            return;
+        }
+        var pGive = t.closest('[data-p-give]');
+        if (pGive) {
+            var balInput = doc.querySelector('#clAdminPlayerEditForm input[name="balance"]');
+            var add = parseInt(pGive.getAttribute('data-p-give'), 10) || 0;
+            if (balInput) {
+                var cur = Math.floor(Number(String(balInput.value || '').replace(/[\s\u00a0]/g, '').replace(',', '.')));
+                if (!isFinite(cur) || cur < 0) cur = 0;
+                balInput.value = String(Math.min(9000000000000000, cur + add));
+            }
+            return;
+        }
+        var pLuck = t.closest('[data-p-luck]');
+        if (pLuck) {
+            var luckInput = doc.querySelector('#clAdminPlayerEditForm input[name="luck"]');
+            if (luckInput) luckInput.value = pLuck.getAttribute('data-p-luck');
+            return;
+        }
         var giveBtn = t.closest('[data-self-give]');
         if (giveBtn) { adminSelfPatch({ addBalance: parseInt(giveBtn.getAttribute('data-self-give'), 10) || 0 }); return; }
         var luckBtn = t.closest('[data-self-luck]');
@@ -1550,7 +2299,13 @@
     });
     if (doc) {
         doc.addEventListener('visibilitychange', function () {
-            if (doc.visibilityState === 'hidden' && bootDone && lsGet(DIRTY_KEY)) syncNow(true);
+            if (doc.visibilityState === 'hidden') {
+                if (bootDone && lsGet(DIRTY_KEY)) syncNow(true);
+            } else if (bootDone) {
+                abuseTick();
+                adminRevTick();
+                if (isAdminOpen() && adminUi.tab === 'abuse') loadAbuseAdmin();
+            }
         });
         doc.addEventListener('keydown', function (e) {
             if (e.key !== 'Escape') return;
@@ -1570,6 +2325,19 @@
     W.setInterval(function () {
         if (bootDone && !syncing && !syncTimer && lsGet(DIRTY_KEY) && curSession() && !loggingOut) syncNow(false);
     }, 4000);
+    W.setInterval(function () {
+        if (!bootDone || loggingOut || !curSession()) return;
+        if (doc && doc.visibilityState === 'hidden') return;
+        abuseTick();
+    }, ABUSE_POLL_MS);
+    W.setInterval(function () {
+        if (!bootDone || loggingOut) return;
+        if (isAdminOpen() && adminUi.tab === 'abuse' && !adminUi.abuse.busy) loadAbuseAdmin();
+    }, 2000);
+    W.setInterval(function () {
+        if (!bootDone || loggingOut || remoteLock) return;
+        adminRevTick();
+    }, 5000);
 
     function init() {
         injectUI();
@@ -1588,8 +2356,15 @@
         syncNow: function () { syncNow(false); },
         redeemPromo: redeemPromo,
         adminState: function () {
-            return { tab: adminUi.tab, msg: adminUi.msg, msgKind: adminUi.msgKind, players: adminUi.players, promos: adminUi.promos };
+            return { tab: adminUi.tab, msg: adminUi.msg, msgKind: adminUi.msgKind, players: adminUi.players, promos: adminUi.promos, abuse: adminUi.abuse.current };
         },
+        abuseState: function () {
+            return { msgId: abuseUi.msgId, poll: abuseUi.poll, confettiSeen: abuseUi.confettiSeen, failCount: abuseUi.failCount };
+        },
+        abuseTick: abuseTick,
+        handleAbuse: handleAbuse,
+        fireConfetti: fireConfetti,
+        adminRevTick: adminRevTick,
         state: function () { return { session: curSession(), bootDone: bootDone, dirty: lsGet(DIRTY_KEY) }; }
     };
 })();
