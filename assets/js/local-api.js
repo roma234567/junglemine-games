@@ -10,7 +10,7 @@
     var KEY = 'jmclone.v1';
     var INITIAL_BALANCE = 3000;
     var MIN_BET = 250;
-    var MAX_BET = 1000000;
+    var MAX_BET = 999999999999; // no bet ceiling: bounded only by balance (12 digits)
     var POOL_FAKE = 742000;
     // Luck ("удача"): percent 0..1000. Each outcome is re-rolled 1 + floor(luck/100) times
     // (the fractional part adds one more try with that probability) and the best one counts.
@@ -239,7 +239,7 @@
         if (arr.length > 8) arr.length = 8;
     }
     function betError(bet) {
-        if (!(bet >= MIN_BET && bet <= MAX_BET)) return 'Ставка от ' + fmt(MIN_BET) + ' до ' + fmt(MAX_BET) + ' сапфиров';
+        if (!(bet >= MIN_BET)) return 'Ставка от ' + fmt(MIN_BET) + ' сапфиров';
         return '';
     }
 
