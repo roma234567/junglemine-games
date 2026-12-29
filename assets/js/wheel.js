@@ -4,7 +4,13 @@
     var $ = function (id) { return document.getElementById(id); };
     var N = C.sectors.length, A = 360 / N, R = 200;
     var colors = ['#3b414d', '#4d5766', '#2f6fd6', '#2352c4', '#5b57e0', '#8449e6', '#a93fe0', '#dc3f93', '#e08a00', '#ef6210', '#e02f2f'];
-    var fmt = function (n) { return String(Math.floor(n)).replace(/\B(?=(\d{3})+$)/g, ' '); };
+    var fmt = function (n) {
+        n = Math.floor(+n || 0);
+        if (Math.abs(n) >= 100000000) {
+            return (n < 0 ? '-' : '') + String(Math.floor(Math.abs(n) / 1000000)).replace(/\B(?=(\d{3})+$)/g, ' ') + 'млн';
+        }
+        return String(n).replace(/\B(?=(\d{3})+$)/g, ' ');
+    };
     var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     var input = $('whBet'), go = $('whGo'), msg = $('whMsg');
     var angle = 0, busy = false, balance = null;

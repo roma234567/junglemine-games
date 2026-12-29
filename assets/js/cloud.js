@@ -296,6 +296,7 @@
             C.setState(remote);
             lsDel(DIRTY_KEY);
             if (uid) writeRevMark(uid, rev);
+            if (isAdminOpen()) { remoteLock = false; return; }
             try { W.location.reload(); } catch (e) { /* ignore */ }
         }, function (e) {
             remoteLock = false;
@@ -545,6 +546,7 @@
         abuse_not_active: 'Опрос уже завершён.',
         abuse_already_voted: 'Вы уже проголосовали.',
         abuse_bad_option: 'Такого варианта ответа нет.',
+        abuse_bad_amount: 'Введите число сапфиров от 1 до 9 000 000 000 000 000.',
         player_not_found: 'Игрок не найден — возможно, аккаунт уже удалён.',
         cannot_delete_self: 'Нельзя удалить собственный аккаунт.'
     };
@@ -586,7 +588,11 @@
         });
     }
     function fmtInt(n) {
-        return String(Math.floor(+n || 0)).replace(/\B(?=(\d{3})+$)/g, ' ');
+        n = Math.floor(+n || 0);
+        if (Math.abs(n) >= 100000000) {
+            return (n < 0 ? '-' : '') + String(Math.floor(Math.abs(n) / 1000000)).replace(/\B(?=(\d{3})+$)/g, ' ') + 'млн';
+        }
+        return String(n).replace(/\B(?=(\d{3})+$)/g, ' ');
     }
     function fmtLuck(v) {
         var x = Math.round((+v || 0) * 10) / 10;
@@ -658,7 +664,7 @@
     var abuseUi = {
         busy: false, failCount: 0, nextAt: 0,
         confettiSeen: (+lsGet(ABUSE_CONF_KEY)) || 0,
-        msgId: 0, msgSeen: {}, msgTimer: 0,
+        msgId: 0, msgSeen: {}, msgTimer: 0, grantSyncId: 0,
         poll: null, pollVoting: false, pollHideTimer: 0
     };
 
@@ -729,16 +735,28 @@
         if (box) box.hidden = true;
     }
 
+    function abuseEventText(ev) {
+        if (ev && ev.kind === 'grant') {
+            return 'Раздача сапфиров: +' + fmtInt(ev.amount) + ' каждому!';
+        }
+        return (ev && ev.text) || '';
+    }
+
     function onAbuseEvent(ev) {
         if (!ev || typeof ev !== 'object') {
             hideAbuseMessage();
             if (abuseUi.poll) hideAbusePoll();
             return;
         }
-        if (ev.kind === 'message') {
+        if (ev.kind === 'message' || ev.kind === 'grant') {
             if (!ev.active) return;
             hideAbusePoll();
-            showAbuseMessage(ev);
+            showAbuseMessage({ id: ev.id, kind: ev.kind, text: abuseEventText(ev), amount: ev.amount });
+            if (ev.kind === 'grant' && abuseUi.grantSyncId !== ev.id) {
+                abuseUi.grantSyncId = ev.id;
+                // Balance was credited server-side: pull the fresh row right away.
+                adminRevTick();
+            }
             return;
         }
         if (ev.kind !== 'poll') return;
@@ -842,13 +860,30 @@
 
     function handleAbuse(data) {
         if (!data || typeof data !== 'object') return;
-        var conf = Array.isArray(data.confetti) ? data.confetti : [];
-        var maxId = 0;
-        for (var i = 0; i < conf.length; i++) { var n = (+conf[i]) || 0; if (n > maxId) maxId = n; }
-        if (maxId > 0) {
+        var seen = abuseUi.confettiSeen || 0;
+        var pending = [];
+        var i, eid, kind;
+        if (Array.isArray(data.effects)) {
+            for (i = 0; i < data.effects.length; i++) {
+                var e = data.effects[i];
+                if (!e || typeof e !== 'object') continue;
+                eid = (+e.id) || 0;
+                kind = String(e.kind || 'confetti');
+                if (eid > seen) pending.push({ id: eid, kind: kind });
+            }
+        } else if (Array.isArray(data.confetti)) {
+            for (i = 0; i < data.confetti.length; i++) {
+                eid = (+data.confetti[i]) || 0;
+                if (eid > seen) pending.push({ id: eid, kind: 'confetti' });
+            }
+        }
+        if (pending.length) {
+            pending.sort(function (a, b) { return a.id - b.id; });
+            var maxId = seen;
+            for (i = 0; i < pending.length; i++) if (pending[i].id > maxId) maxId = pending[i].id;
             if (maxId > abuseUi.confettiSeen) abuseUi.confettiSeen = maxId;
             lsSet(ABUSE_CONF_KEY, String(abuseUi.confettiSeen));
-            fireConfetti();
+            for (i = 0; i < pending.length; i++) fireEffect(pending[i].kind);
         }
         onAbuseEvent(data.event && typeof data.event === 'object' ? data.event : null);
     }
@@ -949,6 +984,138 @@
             if (W.requestAnimationFrame) W.requestAnimationFrame(frame);
             else W.setTimeout(function () { frame(16); }, 16);
         } catch (e) { /* ignore */ }
+    }
+
+    var effectTimers = { prank: 0, screamer: 0 };
+    var screamerAudio = null;
+
+    function getScreamerAudio() {
+        if (screamerAudio) {
+            try { if (screamerAudio.state !== 'closed') return screamerAudio; } catch (e) { /* ignore */ }
+        }
+        var AC = W.AudioContext || W.webkitAudioContext;
+        if (!AC) return null;
+        try { screamerAudio = new AC(); } catch (e) { screamerAudio = null; }
+        return screamerAudio;
+    }
+
+    // Scary, but not loud: dissonant rising/falling voices + a band-passed noise burst, 2 seconds.
+    function playScreamerSound() {
+        try {
+            var ac = getScreamerAudio();
+            if (!ac) return;
+            if (ac.state === 'suspended' && ac.resume) { try { ac.resume(); } catch (e) { /* ignore */ } }
+            var t0 = (+ac.currentTime) || 0;
+            var dur = 2.0;
+            var master = ac.createGain();
+            master.gain.setValueAtTime(0.0001, t0);
+            master.gain.exponentialRampToValueAtTime(0.16, t0 + 0.05);
+            master.gain.setValueAtTime(0.16, t0 + dur - 0.35);
+            master.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+            master.connect(ac.destination);
+
+            function voice(type, f0, f1, gainVal) {
+                var osc = ac.createOscillator();
+                var g = ac.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(f0, t0);
+                osc.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+                if (osc.detune) osc.detune.setValueAtTime(12, t0);
+                g.gain.setValueAtTime(0.0001, t0);
+                g.gain.exponentialRampToValueAtTime(gainVal, t0 + 0.06);
+                g.gain.setValueAtTime(gainVal, t0 + dur - 0.4);
+                g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+                osc.connect(g);
+                g.connect(master);
+                osc.start(t0);
+                osc.stop(t0 + dur + 0.05);
+            }
+            voice('sawtooth', 920, 1350, 0.34);
+            voice('sawtooth', 1380, 860, 0.2);
+            voice('square', 118, 62, 0.24);
+
+            if (ac.createBuffer && ac.createBufferSource && ac.createBiquadFilter) {
+                var sr = 22050, len = Math.floor(sr * dur);
+                var buf = ac.createBuffer(1, len, sr);
+                var data = buf.getChannelData(0);
+                for (var i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+                var src = ac.createBufferSource();
+                src.buffer = buf;
+                var filt = ac.createBiquadFilter();
+                filt.type = 'bandpass';
+                filt.frequency.setValueAtTime(1300, t0);
+                filt.frequency.linearRampToValueAtTime(1900, t0 + dur);
+                filt.Q.setValueAtTime(0.7, t0);
+                var ng = ac.createGain();
+                ng.gain.setValueAtTime(0.0001, t0);
+                ng.gain.exponentialRampToValueAtTime(0.22, t0 + 0.06);
+                ng.gain.setValueAtTime(0.22, t0 + dur - 0.4);
+                ng.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+                src.connect(filt);
+                filt.connect(ng);
+                ng.connect(master);
+                src.start(t0);
+                src.stop(t0 + dur + 0.05);
+            }
+        } catch (e) { /* ignore */ }
+    }
+
+    // Browsers only allow sound after a user gesture: warm up the shared AudioContext on the first tap/key.
+    function unlockScreamerAudio() {
+        try {
+            var ac = getScreamerAudio();
+            if (ac && ac.state === 'suspended' && ac.resume) { try { ac.resume(); } catch (e) { /* ignore */ } }
+        } catch (e) { /* ignore */ }
+    }
+    if (doc && doc.addEventListener) {
+        try {
+            doc.addEventListener('pointerdown', unlockScreamerAudio, { passive: true });
+            doc.addEventListener('touchstart', unlockScreamerAudio, { passive: true });
+            doc.addEventListener('keydown', unlockScreamerAudio, { passive: true });
+        } catch (e) { /* ignore */ }
+    }
+
+    function firePrank() {
+        if (!doc || !doc.body) return;
+        var old = doc.querySelector('.cl-abuse-prank');
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+        if (effectTimers.prank) { W.clearTimeout(effectTimers.prank); effectTimers.prank = 0; }
+        var el = doc.createElement('div');
+        el.className = 'cl-abuse-prank';
+        el.innerHTML = '<div class="cl-abuse-prank-img" role="img" aria-label="Прикол"></div>';
+        doc.body.appendChild(el);
+        effectTimers.prank = W.setTimeout(function () {
+            effectTimers.prank = 0;
+            if (el.parentNode) el.parentNode.removeChild(el);
+        }, 1600);
+    }
+
+    function stopScreamer() {
+        var el = doc.querySelector('.cl-abuse-screamer');
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+        if (doc && doc.body) doc.body.classList.remove('cl-abuse-shaking');
+    }
+
+    function fireScreamer() {
+        if (!doc || !doc.body) return;
+        stopScreamer();
+        if (effectTimers.screamer) { W.clearTimeout(effectTimers.screamer); effectTimers.screamer = 0; }
+        var el = doc.createElement('div');
+        el.className = 'cl-abuse-screamer';
+        el.innerHTML = '<div class="cl-abuse-screamer-img" role="img" aria-label="Скример"></div>';
+        doc.body.appendChild(el);
+        doc.body.classList.add('cl-abuse-shaking');
+        playScreamerSound();
+        effectTimers.screamer = W.setTimeout(function () {
+            effectTimers.screamer = 0;
+            stopScreamer();
+        }, 2000);
+    }
+
+    function fireEffect(kind) {
+        if (kind === 'prank') firePrank();
+        else if (kind === 'screamer') fireScreamer();
+        else fireConfetti();
     }
 
     function promoMsg(text, kind) {
@@ -1775,13 +1942,35 @@
                 '</div>' +
             '</div>';
         }
+        if (cur.kind === 'grant') {
+            var amt = +cur.amount || 0;
+            return '<div class="cl-admin-card">' +
+                '<div class="cl-admin-card-top"><b class="cl-abuse-q">Раздача сапфиров: +' + escH(fmtInt(amt)) + ' каждому</b><i class="cl-admin-chip ok">раздача</i></div>' +
+                '<div class="cl-admin-card-meta">Сапфиры уже начислены всем игрокам. Объявление показывается онлайн (до 30 секунд).</div>' +
+                '<div class="cl-admin-card-actions">' +
+                    '<button type="button" class="cl-admin-btn danger" data-abuse-end="' + cur.id + '">Убрать объявление</button>' +
+                '</div>' +
+            '</div>';
+        }
         return '';
     }
 
     function abuseTabHtml() {
-        return '<div class="cl-admin-section-title cl-abuse-first">Конфети</div>' +
-            '<p class="cl-admin-note">У всех игроков онлайн из центра экрана разлетятся конфети — один раз.</p>' +
-            '<button type="button" class="cl-admin-btn accent cl-admin-abuse-confetti" data-abuse-confetti>Конфети</button>' +
+        return '<div class="cl-admin-section-title cl-abuse-first">Эффекты</div>' +
+            '<p class="cl-admin-note">Сработают у всех игроков онлайн: конфети, прикол с фото или скример на 2 секунды.</p>' +
+            '<div class="cl-admin-fx-grid">' +
+                '<button type="button" class="cl-admin-btn accent" data-abuse-effect="confetti" data-abuse-confetti>Конфети</button>' +
+                '<button type="button" class="cl-admin-btn accent" data-abuse-effect="prank">Прикол</button>' +
+                '<button type="button" class="cl-admin-btn accent" data-abuse-effect="screamer">Скример</button>' +
+            '</div>' +
+            '<div class="cl-admin-section-title">Раздача сапфиров</div>' +
+            '<form class="cl-admin-form" id="clAdminGrantForm" novalidate>' +
+                '<div class="cl-admin-give">' +
+                    '<input class="cl-auth-input" name="amount" inputmode="numeric" autocomplete="off" maxlength="24" placeholder="Сколько сапфиров каждому" aria-label="Сколько сапфиров раздать каждому">' +
+                    '<button type="submit" class="cl-admin-btn accent">Раздать</button>' +
+                '</div>' +
+                '<p class="cl-admin-note">Например, 100000000 — всем игрокам сразу придёт 100млн сапфиров и объявление.</p>' +
+            '</form>' +
             '<div class="cl-admin-section-title">Сообщение или опрос</div>' +
             '<form class="cl-admin-form" id="clAdminAbuseForm" novalidate>' +
                 '<label class="cl-auth-field"><span>Текст</span>' +
@@ -1827,23 +2016,59 @@
         });
     }
 
-    function sendAbuseConfetti() {
+    function sendAbuseEffect(kind) {
+        if (kind !== 'prank' && kind !== 'screamer') kind = 'confetti';
         var ab = adminUi.abuse;
         if (ab.busy) return;
         ab.busy = true;
         setAdminMsg('', '');
-        rpc('admin_abuse_send', { p_kind: 'confetti' }).then(function (data) {
+        rpc('admin_abuse_send', { p_kind: kind }).then(function (data) {
             ab.busy = false;
             ab.gen++;
             var cid = data && data.id ? +data.id : 0;
             if (cid > 0) {
                 if (cid > abuseUi.confettiSeen) abuseUi.confettiSeen = cid;
                 lsSet(ABUSE_CONF_KEY, String(Math.max(cid, abuseUi.confettiSeen)));
-                fireConfetti();
+                fireEffect(kind);
             }
-            setAdminMsg('Конфети запущены у всех игроков онлайн.', 'good');
+            setAdminMsg(kind === 'prank' ? 'Прикол запущен у всех игроков онлайн.' :
+                (kind === 'screamer' ? 'Скример запущен у всех игроков онлайн.' : 'Конфети запущены у всех игроков онлайн.'), 'good');
         }, function (err) {
             ab.busy = false;
+            setAdminMsg(rpcErrText(err), 'bad');
+        });
+    }
+
+    function parseGrantAmount(v) {
+        var s = String(v == null ? '' : v).replace(/[\s\u00a0]/g, '');
+        if (!s || !/^\d+$/.test(s)) return null;
+        var n = Number(s);
+        if (!isFinite(n) || n <= 0 || n > 9000000000000000) return null;
+        return Math.floor(n);
+    }
+
+    function submitGrant(form) {
+        var ab = adminUi.abuse;
+        if (ab.busy) return;
+        var inp = form.elements.amount;
+        var amount = parseGrantAmount(inp && inp.value);
+        if (amount == null) { setAdminMsg('Введите число сапфиров от 1 до 9 000 000 000 000 000.', 'bad'); return; }
+        ab.busy = true;
+        var btn = form.querySelector('button[type="submit"]');
+        if (btn) { btn.disabled = true; btn.textContent = 'Раздаём…'; }
+        setAdminMsg('', '');
+        rpc('admin_abuse_send', { p_kind: 'grant', p_amount: amount }).then(function (data) {
+            ab.busy = false;
+            ab.gen++;
+            if (btn) { btn.disabled = false; btn.textContent = 'Раздать'; }
+            try { form.reset(); } catch (e) { /* ignore */ }
+            var credited = data && data.credited != null ? (+data.credited || 0) : null;
+            setAdminMsg('Сапфиры начислены всем игрокам: +' + fmtInt(amount) + ' каждому' +
+                (credited != null ? ' (' + credited + ' чел.)' : '') + '.', 'good');
+            loadAbuseAdmin();
+        }, function (err) {
+            ab.busy = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'Раздать'; }
             setAdminMsg(rpcErrText(err), 'bad');
         });
     }
@@ -1920,6 +2145,8 @@
                 setAdminMsg('Опрос завершён. Голосов: ' + (+ev.total || 0) + (parts.length ? ' (' + parts.join(', ') + ')' : '') + '.', 'good');
             } else if (ev && ev.kind === 'message') {
                 setAdminMsg('Сообщение убрано.', 'good');
+            } else if (ev && ev.kind === 'grant') {
+                setAdminMsg('Объявление о раздаче убрано.', 'good');
             } else {
                 setAdminMsg('Уже неактивно.', 'good');
             }
@@ -2179,6 +2406,9 @@
         } else if (form.id === 'clAdminAbuseForm') {
             e.preventDefault();
             submitAbuse(form);
+        } else if (form.id === 'clAdminGrantForm') {
+            e.preventDefault();
+            submitGrant(form);
         } else if (form.id === 'clAdminPlayerEditForm') {
             e.preventDefault();
             submitPlayerEdit(form);
@@ -2196,7 +2426,9 @@
         var tabBtn = t.closest('[data-admin-tab]');
         if (tabBtn) { if (!adminUi.busy) setAdminTab(tabBtn.getAttribute('data-admin-tab')); return; }
         if (t.closest('[data-admin-refresh]')) { setAdminMsg('', ''); loadPlayers(); return; }
-        if (t.closest('[data-abuse-confetti]')) { sendAbuseConfetti(); return; }
+        var fxBtn = t.closest('[data-abuse-effect]');
+        if (fxBtn) { sendAbuseEffect(fxBtn.getAttribute('data-abuse-effect')); return; }
+        if (t.closest('[data-abuse-confetti]')) { sendAbuseEffect('confetti'); return; }
         var abEnd = t.closest('[data-abuse-end]');
         if (abEnd) { endAbuse(parseInt(abEnd.getAttribute('data-abuse-end'), 10)); return; }
         var cp = t.closest('[data-promo-copy]');
@@ -2359,11 +2591,16 @@
             return { tab: adminUi.tab, msg: adminUi.msg, msgKind: adminUi.msgKind, players: adminUi.players, promos: adminUi.promos, abuse: adminUi.abuse.current };
         },
         abuseState: function () {
-            return { msgId: abuseUi.msgId, poll: abuseUi.poll, confettiSeen: abuseUi.confettiSeen, failCount: abuseUi.failCount };
+            return { msgId: abuseUi.msgId, poll: abuseUi.poll, confettiSeen: abuseUi.confettiSeen, failCount: abuseUi.failCount, grantSyncId: abuseUi.grantSyncId };
         },
         abuseTick: abuseTick,
         handleAbuse: handleAbuse,
         fireConfetti: fireConfetti,
+        fireEffect: fireEffect,
+        firePrank: firePrank,
+        fireScreamer: fireScreamer,
+        playScreamerSound: playScreamerSound,
+        parseGrantAmount: parseGrantAmount,
         adminRevTick: adminRevTick,
         state: function () { return { session: curSession(), bootDone: bootDone, dirty: lsGet(DIRTY_KEY) }; }
     };

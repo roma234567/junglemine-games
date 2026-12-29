@@ -1,7 +1,13 @@
 window.JMG = (function () {
     var C = window.JMGame;
     var $ = function (id) { return document.getElementById(id); };
-    var fmt = function (n) { return String(Math.floor(n)).replace(/\B(?=(\d{3})+$)/g, ' '); };
+    var fmt = function (n) {
+        n = Math.floor(+n || 0);
+        if (Math.abs(n) >= 100000000) {
+            return (n < 0 ? '-' : '') + String(Math.floor(Math.abs(n) / 1000000)).replace(/\B(?=(\d{3})+$)/g, ' ') + 'млн';
+        }
+        return String(n).replace(/\B(?=(\d{3})+$)/g, ' ');
+    };
     var mult = function (m) { return '×' + (m / 100).toFixed(2); };
     var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
     var input = $('whBet'), balance = null, locked = false;

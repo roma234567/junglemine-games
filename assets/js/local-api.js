@@ -114,7 +114,13 @@
         if (!/^-?\d+$/.test(s)) return NaN;
         return parseInt(s, 10);
     }
-    function fmt(n) { return String(Math.floor(n)).replace(/\B(?=(\d{3})+$)/g, ' '); }
+    function fmt(n) {
+        n = Math.floor(+n || 0);
+        if (Math.abs(n) >= 100000000) {
+            return (n < 0 ? '-' : '') + String(Math.floor(Math.abs(n) / 1000000)).replace(/\B(?=(\d{3})+$)/g, ' ') + 'млн';
+        }
+        return String(n).replace(/\B(?=(\d{3})+$)/g, ' ');
+    }
 
     // ---------- Luck (admin "удача" / "подкрутка") ----------
     function luckOf(s) {

@@ -587,3 +587,55 @@ body.cl-modal-open { overflow: hidden; }
     from { transform: scale(.86); opacity: 0; }
     to { transform: scale(1); opacity: 1; }
 }
+
+/* admin abuse: extra effects (prank / screamer) and sapphire giveaways */
+.cl-admin-fx-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; margin: 0 0 .2rem; }
+.cl-admin-fx-grid .cl-admin-btn { width: 100%; height: 2.85rem; padding: 0 .35rem; }
+.cl-abuse-prank {
+    position: fixed; inset: 0; z-index: 320;
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+    animation: clPrankBgIn .16s ease-out both, clPrankBgOut .3s ease-in 1.05s forwards;
+}
+.cl-abuse-prank-img {
+    width: min(74vw, 20rem);
+    aspect-ratio: 415 / 739;
+    max-height: 74vh;
+    border: 2px solid rgba(114, 235, 0, .65);
+    border-radius: 1.15rem;
+    background: #10141d url("../img/abuse-prank.jpg") center / cover no-repeat;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .55), 0 24px 80px rgba(0, 0, 0, .7), 0 0 46px rgba(114, 235, 0, .28);
+    animation: clPrankIn .2s cubic-bezier(.18, 1.25, .35, 1) both, clPrankOut .3s ease-in 1.05s forwards;
+}
+@keyframes clPrankIn {
+    from { transform: scale(.72) rotate(-3deg); opacity: 0; filter: blur(6px); }
+    to { transform: scale(1) rotate(0deg); opacity: 1; filter: blur(0); }
+}
+@keyframes clPrankOut { to { transform: scale(.92); opacity: 0; filter: blur(4px); } }
+@keyframes clPrankBgIn { from { background-color: rgba(0, 0, 0, 0); } to { background-color: rgba(0, 0, 0, .3); } }
+@keyframes clPrankBgOut { from { background-color: rgba(0, 0, 0, .3); } to { background-color: rgba(0, 0, 0, 0); } }
+
+.cl-abuse-screamer {
+    position: fixed; inset: 0; z-index: 330;
+    pointer-events: none; overflow: hidden; background: #000;
+    animation: clScreamerIn .07s linear both;
+}
+.cl-abuse-screamer-img {
+    position: absolute; inset: 0;
+    background: #000 url("../img/abuse-screamer.jpg") center / cover no-repeat;
+    filter: contrast(1.2) brightness(.92);
+    animation: clScreamerZoom 2s linear both;
+}
+body.cl-abuse-shaking { animation: clAbuseShake .085s linear infinite; overflow-x: hidden; }
+@keyframes clScreamerIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes clScreamerZoom { from { transform: scale(1); } to { transform: scale(1.09); } }
+@keyframes clAbuseShake {
+    0% { transform: translate(0, 0) rotate(0deg); }
+    15% { transform: translate(-6px, 4px) rotate(-.45deg); }
+    30% { transform: translate(5px, -5px) rotate(.4deg); }
+    45% { transform: translate(-4px, -4px) rotate(-.3deg); }
+    60% { transform: translate(6px, 3px) rotate(.35deg); }
+    75% { transform: translate(-5px, 5px) rotate(-.4deg); }
+    90% { transform: translate(4px, -3px) rotate(.25deg); }
+    100% { transform: translate(0, 0) rotate(0deg); }
+}
