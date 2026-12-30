@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
+    <title>JungleMine | Стратегии</title>
+    <meta name="theme-color" content="#0f1117">
+    <link rel="icon" href="assets/img/mc/sapphire.png" type="image/png">
+    <link rel="stylesheet" href="assets/css/fonts.css?v=259dbdf556">
+    <link rel="stylesheet" href="assets/css/style.css?v=b70c50d4ee">
+    <link rel="stylesheet" href="assets/css/wheel.css?v=d136e1f4a8">
+    <link rel="stylesheet" href="assets/css/games.css?v=7f356e17f8">
+    <link rel="stylesheet" href="assets/css/clone.css?v=cbd0af9c49">
+    <script src="assets/js/local-api.js?v=4e66b2c305"></script>
+    <script src="assets/js/cloud.js?v=d1d698fdc5"></script>
+</head>
+<body>
+<header class="cl-header">
+    <a class="cl-logo" href="index.html" aria-label="JungleMine"><img src="assets/img/logo.webp" alt="JungleMine"></a>
+    <div class="cl-head-right">
+        <div class="cl-bal" title="Баланс сапфиров"><small>Баланс</small><b><span id="whBal" class="cl-bal-num">3 000</span><img src="assets/img/mc/sapphire.png" alt="сапфиров"></b></div>
+        <button type="button" class="cl-topup-btn" data-credit title="Взять кредит в банке">Кредит</button>
+    </div>
+</header>
+<main class="wh-page st-page">
+    <div class="wh-top">
+        <div>
+            <h1>Стратегии <span>7 000 → 50 000</span></h1>
+            <p>Расчёт для Минов по правилам сайта: 3 мины в ряду, множители ×1,9 / ×3,8 / ×7,6 / ×15,2 / ×20, ставка 250–10 000. Шансы — точные (уравнение Беллмана по всем балансам 250…50 000).</p>
+        </div>
+    </div>
+
+    <div class="st-hero">
+        <div class="st-stat"><small>Лучший шанс за попытку</small><b>13,27%</b><span>Bold-4 · равен точному оптимуму</span></div>
+        <div class="st-stat"><small>Первая ставка</small><b>3 029</b><span>кэшаут после 4 безопасных клеток</span></div>
+        <div class="st-stat"><small>Две попытки подряд</small><b>24,76%</b><span>1 − (1 − 0,1327)², по 7 000 каждая</span></div>
+        <div class="st-stat"><small>В среднем до успеха</small><b>7,5 попыток</b><span>≈ 52 800 сапфиров пополнений</span></div>
+    </div>
+
+    <section class="st-card">
+        <div class="st-h"><b>Мины: лучшие независимые стратегии</b><small>старт 7 000 · цель 50 000 · ставка 250–10 000</small></div>
+        <div class="st-table-wrap">
+            <table class="st-table">
+                <thead>
+                <tr><th>Стратегия</th><th>Кэшаут</th><th>1-я ставка</th><th>Шанс</th><th>Раундов</th></tr>
+                </thead>
+                <tbody>
+                <tr class="st-best">
+                    <td class="st-name"><span class="st-badge">Оптимум</span> Bold-4<em>Ставка — минимум, чтобы 4 клетки дали 50 000; если это больше лимита или баланса — максимум.</em></td>
+                    <td>4 клетки<br><span class="st-muted">×15,2</span></td><td>3 029</td><td class="st-pct">13,27%</td><td>3,1</td>
+                </tr>
+                <tr>
+                    <td class="st-name">Bold-3<em>Тот же принцип, но под ×7,6.</em></td>
+                    <td>3 клетки<br><span class="st-muted">×7,6</span></td><td>6 516</td><td class="st-pct">13,24%</td><td>2,1</td>
+                </tr>
+                <tr>
+                    <td class="st-name">Bold-2<em>Лучшая из стратегий, если забирать строго после 2 клеток.</em></td>
+                    <td>2 клетки<br><span class="st-muted">×3,8</span></td><td>7 000</td><td class="st-pct">12,63%</td><td>1,9</td>
+                </tr>
+                <tr>
+                    <td class="st-name">Один выстрел<em>Весь баланс на 3 клетки: 1/8 = 12,5%.</em></td>
+                    <td>3 клетки<br><span class="st-muted">×7,6</span></td><td>7 000</td><td class="st-pct">12,50%</td><td>1,0</td>
+                </tr>
+                <tr>
+                    <td class="st-name">Bold-1</td>
+                    <td>1 клетка<br><span class="st-muted">×1,9</span></td><td>7 000</td><td class="st-pct">10,56%</td><td>4,3</td>
+                </tr>
+                <tr>
+                    <td class="st-name">Как шла попытка №1<em>25% баланса до 12 000, дальше ставка под цель.</em></td>
+                    <td>2 клетки<br><span class="st-muted">×3,8</span></td><td>1 750</td><td class="st-pct">10,79%</td><td>28,7</td>
+                </tr>
+                <tr>
+                    <td class="st-name">Мартингейл ×2<em>После проигрыша ставка ×2, после выигрыша сброс на 250.</em></td>
+                    <td>2 клетки<br><span class="st-muted">×3,8</span></td><td>250</td><td class="st-pct">≈10,0%</td><td>17</td>
+                </tr>
+                <tr>
+                    <td class="st-name">50% баланса</td>
+                    <td>2 клетки<br><span class="st-muted">×3,8</span></td><td>3 500</td><td class="st-pct">9,17%</td><td>10,9</td>
+                </tr>
+                <tr>
+                    <td class="st-name">Bold-5<em>×20 на пятой клетке даёт всего 62,5% RTP.</em></td>
+                    <td>5 клеток<br><span class="st-muted">×20</span></td><td>2 264</td><td class="st-pct">8,54%</td><td>3,7</td>
+                </tr>
+                <tr>
+                    <td class="st-name">25% баланса</td>
+                    <td>2 клетки<br><span class="st-muted">×3,8</span></td><td>1 750</td><td class="st-pct">8,04%</td><td>32,9</td>
+                </tr>
+                <tr>
+                    <td class="st-name">Флэт 250<em>По 250 каждую игру; очень долго.</em></td>
+                    <td>4 клетки<br><span class="st-muted">×15,2</span></td><td>250</td><td class="st-pct">6,60%</td><td>284</td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="st-verdict">
+            <p><b>На попытку №2:</b> Bold-4 — первая ставка 3 029, забирать после 4 безопасных клеток. 13,27% — это максимум, выше нет ни у одной стратегии (проверено точным ДП).</p>
+            <p><b>Если правило «только 2 клетки» жёсткое:</b> Bold-2 — первая ставка 7 000 (весь баланс), 12,63% против 10,79% у прошлой попытки.</p>
+            <p><b>Помни:</b> попытки независимы. Две попытки — 24,76%, три — 34,74%, четыре — 43,40%. В среднем успех приходит на 7–8-й попытке, то есть до цели можно потратить ~53 000 сапфиров пополнений.</p>
+        </div>
+    </section>
+
+    <section class="st-card">
+        <div class="st-h"><b>Симулятор</b><small>20 000 попыток в браузере · баланс клона не тратится</small></div>
+        <div class="st-sim">
+            <div>
+                <div class="st-form">
+                    <label class="st-field"><span>Старт</span><input id="stStart" inputmode="numeric" autocomplete="off" value="7000"></label>
+                    <label class="st-field"><span>Цель</span><input id="stTarget" inputmode="numeric" autocomplete="off" value="50000"></label>
+                    <label class="st-field wide"><span>Стратегия</span>
+                        <select id="stStrategy">
+                            <option value="bold4" selected>Bold-4 — оптимум</option>
+                            <option value="bold3">Bold-3</option>
+                            <option value="bold2">Bold-2 (лучшая для 2 клеток)</option>
+                            <option value="allin3">Один выстрел ×7,6 (3 клетки)</option>
+                            <option value="bold1">Bold-1</option>
+                            <option value="bold5">Bold-5</option>
+                            <option value="frac50_2">50% баланса (2 клетки)</option>
+                            <option value="frac25_2">25% баланса (2 клетки)</option>
+                            <option value="prev">Как в попытке №1 (25%, затем под цель)</option>
+                            <option value="mart2">Мартингейл ×2 (2 клетки)</option>
+                            <option value="flat4">Флэт 250 (4 клетки)</option>
+                        </select>
+                    </label>
+                    <label class="st-field wide"><span>Попыток</span>
+                        <select id="stRuns">
+                            <option value="5000">5 000 — быстро</option>
+                            <option value="20000" selected>20 000 — обычно</option>
+                            <option value="50000">50 000 — точно</option>
+                        </select>
+                    </label>
+                    <button type="button" class="wh-go" id="stRunBtn">Прогнать 20 000 попыток</button>
+                </div>
+            </div>
+            <div>
+                <div class="st-out">
+                    <div><small>Шанс успеха</small><b class="green" id="stHit">—</b></div>
+                    <div><small>Раундов в среднем</small><b id="stAvg">—</b></div>
+                    <div><small>Медиана раундов</small><b id="stMed">—</b></div>
+                </div>
+                <div class="st-bar"><i id="stBarFill"></i></div>
+                <p class="st-note" id="stOutNote">Выберите параметры и нажмите «Прогнать». Симуляция идёт по формулам игры и ничего не отправляет на сервер.</p>
+            </div>
+        </div>
+    </section>
+
+    <section class="st-card">
+        <div class="st-h"><b>Другие игры: лучший шанс 7 000 → 50 000</b><small>симуляции по правилам сайта</small></div>
+        <div class="st-table-wrap">
+            <table class="st-table">
+                <thead><tr><th>Игра</th><th>Стратегия</th><th>Шанс</th><th>RTP</th><th>Комментарий</th></tr></thead>
+                <tbody>
+                <tr class="st-best"><td class="st-name">Мины</td><td>Bold-4</td><td class="st-pct">13,27%</td><td>95%</td><td class="st-muted">точно, оптимум</td></tr>
+                <tr><td class="st-name">Скачки</td><td>Bold на средний кэф</td><td class="st-pct">≈14,1%*</td><td>~95–101%*</td><td class="st-muted">по 703 прошлым заездам; нестабильно</td></tr>
+                <tr><td class="st-name">Краш</td><td>Bold, вывод ×5</td><td class="st-pct">9,7%</td><td>~80%</td><td class="st-muted">фит по 351 раунду</td></tr>
+                <tr><td class="st-name">Плинко, риск 3</td><td>Bold</td><td class="st-pct">8,0%</td><td>89,0%</td><td class="st-muted">20 000 симуляций</td></tr>
+                <tr><td class="st-name">Слоты</td><td>Весь баланс</td><td class="st-pct">5,95%</td><td>89,9%</td><td class="st-muted">40 000 симуляций</td></tr>
+                <tr><td class="st-name">Колесо</td><td>Весь баланс</td><td class="st-pct">1,82%</td><td>81,75%</td><td class="st-muted">40 000 симуляций</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p class="st-note">* Скачки — оценка по историческим заездам (бутстрэп по 703 раундам). Модель с перекосом β≈0,76 не доказана, на реальных ставках не проверялась; для последней попытки надёжнее Мины. Плинко, слоты и колесо — Монте-Карло по известным множителям и вероятностям (RTP теоретический); краш — по фит-распределению 351 раунда.</p>
+    </section>
+
+    <p class="st-note st-foot"><a href="index.html">← Все игры</a> · <a href="games/mines.html">Играть в Мины</a> · Точный расчёт Минов: уравнение Беллмана по балансам 250…49 999, правило кэшаута и ставка перебираются на каждом шаге; выплата — floor(ставка × множитель / 100).</p>
+</main>
+<script src="assets/js/strategies.js?v=82f37aeb36"></script>
+</body>
+</html>
