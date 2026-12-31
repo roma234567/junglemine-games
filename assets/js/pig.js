@@ -6,28 +6,35 @@
     var $ = function (id) { return document.getElementById(id); };
     var colsEl = $('pgCols'), world = $('pgWorld'), viewport = $('pgViewport'), pigEl = $('pgPig'), boomEl = $('pgBoom');
     var go = $('whGo'), stage = $('pgStage'), modeBox = $('pgModes');
+    var beatEl = $('pgBeat'), beatTxt = $('pgBeatTxt'), beatBar = $('pgBeatBar');
     var modes = C.modes || {};
 
     var reduce = false;
     try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { }
-    var JUMP_MS = reduce ? 110 : 280;
-    var LOCK_MS = 330;
+
+    // Rhythm mirrors local-api.js: 500 ms cycles aligned to Unix time; the first 300 ms is
+    // the active window (carts burst out on random lanes, the pig may jump), the rest is
+    // the wait phase (nothing moves, a tap is queued for the next window).
+    var TICK = 500, WINDOW = 300, OFF_MAX = 40, TRAVEL = 130, LINGER = 90;
+    var SALT_RAID = 0x27d4eb2f, SALT_OFF = 0x165667b1;
+    var ambientSeed = ((Date.now() ^ 0x9e3779b9) >>> 0) || 1;
 
     var mode = 3;
     if (C.current && C.current.param && modes[C.current.param]) mode = +C.current.param;
     else if (C.param && modes[C.param]) mode = +C.param;
     if (!modes[mode]) { for (var mk in modes) { if (Object.prototype.hasOwnProperty.call(modes, mk)) { mode = +mk; break; } } }
 
-    var game = null, busy = false, settling = false, lastSettleTry = 0, actionSeq = 0, lockUntil = 0, lockTimer = 0;
+    var game = null, busy = false, actionSeq = 0;
+    var pending = null; // queued or running jump: { seq, res, from, col, lost, saved, at, land, hop, timer }
+    var shownCol = 0;   // column the pig visually stands on (lags behind server step while queued)
     var nodeByCol = [], cartRefs = [];
     var pig = { x: 0, y: 0, col: 0 };
     var pigAnim = null;
     var geo = { laneH: 0, hatchH: 0, cartH: 0, pigW: 0, pigH: 0, worldW: 0, viewW: 0, colW: 80, jumpH: 56 };
-    var ambientEpoch = Date.now() - 1700;
-    var mouseJumpAt = 0, resizeT = 0;
+    var mouseJumpAt = 0, resizeT = 0, lastBlockCol = -1, lastBeatOn = null;
 
     function modeOf(p) {
-        return modes[p] || modes[3] || { name: '', period: 3100, travel: 1350, hit: 190, land: 400, mult: [100] };
+        return modes[p] || modes[3] || { name: '', land: 150, travel: 130, raid: 420, mult: [100] };
     }
     function live() { return !!(game && game.status === 'live'); }
     function curBet() { return Math.max(Number(C.min) || 0, G.bet()); }
@@ -39,18 +46,34 @@
         if (e && e.message && !(e instanceof TypeError) && !(e instanceof SyntaxError)) return e.message;
         return 'Нет связи с сайтом. Проверьте баланс и попробуйте ещё раз';
     }
-    function later(ms, seq, fn) {
-        setTimeout(function () { if (seq === actionSeq) fn(); }, Math.max(0, ms));
+    function winMs() { return (game && game.window) || WINDOW; }
+    function tickMs() { return (game && game.tick) || TICK; }
+    function jumpMs() { return (game && game.land) || modeOf(mode).land || 150; }
+    function travelMs() { return (game && game.travel) || TRAVEL; }
+
+    // Must match pigRaidAt / pigOffAt in local-api.js: the client draws exactly the carts
+    // the server used to judge the jump.
+    function hash32(x) {
+        x = x >>> 0;
+        x = Math.imul(x ^ (x >>> 16), 0x45d9f3b);
+        x = Math.imul(x ^ (x >>> 16), 0x45d9f3b);
+        return (x ^ (x >>> 16)) >>> 0;
     }
+    function pigHash(seed, c, k, salt) {
+        return hash32((seed ^ Math.imul(c, 0x9e3779b1) ^ Math.imul(k >>> 0, 0x85ebca6b) ^ salt) >>> 0);
+    }
+    function raidAt(seed, c, k, raid) { return (pigHash(seed, c, k, SALT_RAID) % 1000) < raid; }
+    function offAt(seed, c, k, offMax) { return pigHash(seed, c, k, SALT_OFF) % (offMax || OFF_MAX); }
 
     // ---------- board layout ----------
     function stateClasses(c) {
         if (!game) return '';
         var cls = [];
         if (game.status === 'live') {
-            if (c <= game.step) cls.push('passed');
-            if (c === game.step && game.step > 0) cls.push('current');
-            if (c === game.step + 1) cls.push('next');
+            var vc = shownCol;
+            if (c <= vc) cls.push('passed');
+            if (c === vc && vc > 0) cls.push('current');
+            if (c === vc + 1) cls.push('next');
         } else if (game.status === 'paid') {
             if (c <= game.step) cls.push('passed');
         } else if (game.status === 'lost') {
@@ -59,6 +82,42 @@
             if (c === lostAt) cls.push('lost');
         }
         return cls.join(' ');
+    }
+
+    // The lane under the pig gets her block and never carries carts. While a jump is
+    // queued she still blocks the old lane; in the air / after landing the block is on
+    // the new lane (or gone when the cart already smashed her).
+    function blockCol() {
+        if (pending) {
+            if (!pending.hop) return pending.from;
+            return pending.lost ? 0 : pending.col;
+        }
+        if (live()) return game.step;
+        if (game && game.status === 'paid') return game.step;
+        return 0;
+    }
+
+    function applyBlock() {
+        var b = blockCol();
+        if (b === lastBlockCol) return;
+        lastBlockCol = b;
+        for (var i = 0; i < cartRefs.length; i++) {
+            var nd = nodeByCol[i + 1];
+            if (nd) nd.classList.toggle('blocked', i + 1 === b);
+        }
+    }
+
+    function updateBoardClasses() {
+        var maxC = game ? game.max : modeOf(mode).mult.length;
+        for (var c = 1; c <= maxC; c++) {
+            var nd = nodeByCol[c];
+            if (!nd) continue;
+            var cls = stateClasses(c);
+            nd.className = 'pg-col' + (cls ? ' ' + cls : '');
+        }
+        lastBlockCol = -1;
+        applyBlock();
+        updateDanger(now());
     }
 
     function buildCols() {
@@ -78,7 +137,7 @@
             html += '<div class="pg-col' + (cls ? ' ' + cls : '') + '" data-c="' + c + '">' +
                 '<span class="pg-well"><img src="../assets/img/mc/sapphire.png" alt=""></span>' +
                 '<span class="pg-pay' + (txt.length >= 6 ? ' long' : '') + '"><img src="../assets/img/mc/sapphire.png" alt=""><b>' + txt + '</b></span>' +
-                '<div class="pg-lane"><span class="pg-cart"><i></i></span></div>' +
+                '<div class="pg-lane"><span class="pg-cart"><i></i></span><span class="pg-block"><i></i></span></div>' +
                 '<span class="pg-hatch"></span>' +
                 '<span class="pg-mult">' + G.mult(mults[c - 1]) + '</span>' +
                 '</div>';
@@ -92,8 +151,11 @@
             nodeByCol[cn] = nd;
             if (cn >= 1) cartRefs.push({ cart: nd.querySelector('.pg-cart'), shown: false });
         }
+        lastBlockCol = -1;
         measure();
         paintModes();
+        applyBlock();
+        updateDanger(now());
     }
 
     function measure() {
@@ -126,11 +188,12 @@
         if (pigAnim) { try { pigAnim.cancel(); } catch (e) { } pigAnim = null; }
     }
 
-    function placePigAt(c, animate) {
+    function placePigAt(c, animate, ms) {
         if (c == null) c = 0;
         var dest = pigPosFor(c), from = { x: pig.x, y: pig.y };
+        var dur = Math.max(60, Number(ms) || jumpMs());
         pigEl.hidden = false;
-        if (!animate) {
+        if (!animate || reduce) {
             stopPigAnim();
             pig.col = c; pig.x = dest.x; pig.y = dest.y;
             pigEl.style.transform = tr(dest);
@@ -153,11 +216,11 @@
             void pigEl.offsetWidth;
             pigEl.classList.add('walk');
             if (pigEl.animate) {
-                try { pigAnim = pigEl.animate(frames, { duration: JUMP_MS, easing: 'linear' }); } catch (e) { pigAnim = null; }
+                try { pigAnim = pigEl.animate(frames, { duration: dur, easing: 'linear' }); } catch (e) { pigAnim = null; }
             }
         }
         clearTimeout(placePigAt._t);
-        placePigAt._t = setTimeout(function () { pigEl.classList.remove('walk'); }, JUMP_MS + 15);
+        placePigAt._t = setTimeout(function () { pigEl.classList.remove('walk'); }, dur + 15);
     }
 
     function focusCamera(instant) {
@@ -194,8 +257,8 @@
     function setButtons() {
         if (go) {
             if (live()) {
-                var has = game.step > 0;
-                go.classList.toggle('cash', has);
+                var has = game.step > 0 && !pending;
+                go.classList.toggle('cash', game.step > 0);
                 go.textContent = 'Забрать ' + G.fmt(game.potential || 0);
                 go.disabled = busy || !has;
             } else {
@@ -211,8 +274,8 @@
     function liveHint(saved) {
         if (!live()) return '';
         var base = game.step > 0
-            ? 'Можно забрать ' + G.fmt(game.potential) + ' или прыгнуть дальше — тап в любом месте'
-            : 'Тапните в любом месте, чтобы прыгнуть на первый колодец';
+            ? 'Можно забрать ' + G.fmt(game.potential) + ' или прыгнуть дальше — тап в окне ХОД'
+            : 'Тапните в окне ХОД — свинка прыгнет на первый колодец';
         return saved ? 'Удача спасла свинку! ' + base : base;
     }
 
@@ -261,7 +324,9 @@
 
     function preview(showHint) {
         if (busy || live()) { setButtons(); return; }
-        game = null;
+        if (pending) clearTimeout(pending.timer);
+        pending = null; game = null; shownCol = 0;
+        pigEl.classList.remove('waiting');
         buildCols();
         placePigAt(0, false);
         pigEl.hidden = false;
@@ -273,18 +338,6 @@
         if (showHint) G.say('Свинка ждёт на старте. Нажмите «Играть за ' + G.fmt(curBet()) + '»', '');
     }
 
-    function unlockAfter(lockAt, seq) {
-        clearTimeout(lockTimer);
-        var wait = Math.max(0, lockAt - now());
-        if (wait <= 0) {
-            if (seq === actionSeq) { busy = false; lockUntil = 0; setButtons(); }
-            return;
-        }
-        lockTimer = setTimeout(function () {
-            if (seq === actionSeq && live()) { busy = false; lockUntil = 0; setButtons(); }
-        }, wait);
-    }
-
     // ---------- actions ----------
     async function start() {
         if (busy || live() || !C.alive) return;
@@ -292,7 +345,7 @@
         var bet = G.takeBet();
         if (!bet) return;
         var seq = ++actionSeq;
-        busy = true; lockUntil = 0;
+        busy = true;
         setButtons();
         if (go) { go.disabled = true; go.textContent = 'Начинаем…'; }
         G.say('Отправляем ставку на сервер…');
@@ -304,7 +357,8 @@
             if (modes[res.param]) mode = +res.param;
             if (G.input) G.input.value = res.bet;
             G.setBalance(res.balance);
-            busy = false; lockUntil = 0;
+            busy = false;
+            pending = null; shownCol = game.step || 0;
             buildCols();
             placePigAt(game.step > 0 ? game.step : 0, false);
             pigEl.hidden = false;
@@ -316,22 +370,20 @@
             }
         } catch (e) {
             if (seq !== actionSeq) return;
-            game = null; busy = false; lockUntil = 0;
+            game = null; busy = false;
             preview(false);
             G.say(errText(e), 'bad');
         }
     }
 
     async function jump() {
-        if (!live() || busy || now() < lockUntil) return;
+        if (!live() || busy) return;
+        if (game.step >= game.max) return;
         G.wake();
-        var prevGame = game, from = game.step, target = from + 1, id = game.id, seq = ++actionSeq;
+        var prev = game, from = game.step, target = from + 1, id = game.id, seq = ++actionSeq;
         if (target > game.max) target = game.max;
-        var startAt = now();
-        lockUntil = startAt + LOCK_MS;
+        var tapAt = now();
         busy = true;
-        placePigAt(target, true);
-        focusCamera(false);
         setButtons();
         G.note(540, 0, .08, .11);
         G.note(760, .045, .09, .09);
@@ -339,76 +391,98 @@
             var res = await G.sure({ action: 'jump', id: id });
             if (seq !== actionSeq) return;
             if (!res || !res.status) throw new Error((res && res.error) || 'Не получилось прыгнуть');
-            var wasSaves = prevGame.saves || 0;
-            var saved = (res.saves || 0) > wasSaves;
             G.setBalance(res.balance);
-            if (res.status === 'live' && res.step === from) {
-                // The jump was not applied: either the cart hit the pig right now (luck saved it)
-                // or the server is still in jump cooldown. Snap the pig back to where it really stands.
-                game = res;
-                buildCols();
-                placePigAt(from, false);
-                pigEl.hidden = false;
-                focusCamera(true);
-                G.say(liveHint(saved), saved ? 'good' : '');
+            if (res.status === 'live' && res.step === prev.step) {
+                // The server ignored the tap (a jump for this window was already booked).
+                game = res; busy = false; pending = null;
+                updateBoardClasses();
                 setButtons();
-                if (saved) { flashSaved(); saveSound(); }
-                else lockUntil = Math.max(lockUntil, now() + 90);
-                unlockAfter(lockUntil, seq);
+                G.say(liveHint(false), '');
                 return;
             }
-            game = res;
-            buildCols();
-            var remain = Math.max(0, startAt + JUMP_MS - now());
-            if (res.status === 'live') {
-                focusCamera(false);
-                G.say(liveHint(saved), saved ? 'good' : '');
-                setButtons();
-                if (saved) later(remain, seq, function () { flashSaved(); saveSound(); });
-                unlockAfter(lockUntil, seq);
-            } else if (res.status === 'paid') {
-                focusCamera(false);
-                later(remain, seq, function () {
-                    finish(res, { final: true });
-                    busy = false; lockUntil = 0; setButtons();
-                });
+            var saved = (res.saves || 0) > (prev.saves || 0);
+            var at = Number(res.jumpAt) || tapAt;
+            var land = Number(res.land) || jumpMs();
+            pending = { seq: seq, res: res, from: from, col: target, lost: res.status === 'lost', saved: saved, at: at, land: land, hop: false, timer: 0 };
+            var wait = Math.max(0, at - now());
+            if (wait > 12) {
+                // The wait phase: the pig stands with her block and jumps when the window opens.
+                pigEl.classList.add('waiting');
+                G.say('Ждём окно ХОД… свинка прыгнет, когда можно ходить', '');
+            }
+            updateBoardClasses();
+            setButtons();
+            if (wait > 12) {
+                pending.timer = setTimeout(function () {
+                    if (seq === actionSeq && pending && pending.seq === seq && !pending.hop) startHop();
+                }, wait);
             } else {
-                var lostCol = res.lostAt || target;
-                if (lostCol === target) {
-                    focusCamera(false);
-                    later(remain, seq, function () {
-                        pigEl.hidden = false;
-                        showBoom(lostCol);
-                        pigEl.hidden = true;
-                        finish(res, {});
-                        busy = false; lockUntil = 0; setButtons();
-                    });
-                } else {
-                    placePigAt(lostCol, false);
-                    pigEl.hidden = false;
-                    focusCamera(true);
-                    showBoom(lostCol);
-                    pigEl.hidden = true;
-                    finish(res, {});
-                    busy = false; lockUntil = 0; setButtons();
-                }
+                startHop();
             }
         } catch (e) {
             if (seq !== actionSeq) return;
-            game = prevGame;
-            busy = false; lockUntil = 0;
-            buildCols();
-            placePigAt(from, false);
-            focusCamera(true);
+            busy = false; pending = null;
+            game = prev;
+            updateBoardClasses();
             setButtons();
             G.say(errText(e), 'bad');
+        }
+    }
+
+    function startHop() {
+        if (!pending || pending.hop) return;
+        var p = pending;
+        p.hop = true;
+        clearTimeout(p.timer);
+        pigEl.classList.remove('waiting');
+        shownCol = p.col;
+        updateBoardClasses();
+        placePigAt(p.col, true, p.land);
+        focusCamera(false);
+        p.timer = setTimeout(function () {
+            if (p.seq === actionSeq && pending === p) landHop();
+        }, Math.max(0, p.land));
+    }
+
+    function landHop() {
+        var p = pending;
+        if (!p) return;
+        pending = null;
+        game = p.res;
+        busy = false;
+        shownCol = game.step || 0;
+        if (game.status === 'paid') {
+            buildCols();
+            placePigAt(game.step, false);
+            pigEl.hidden = false;
+            focusCamera(true);
+            finish(game, { final: true });
+            setButtons();
+        } else if (game.status === 'lost') {
+            var lc = game.lostAt || p.col;
+            buildCols();
+            placePigAt(lc, false);
+            pigEl.hidden = false;
+            focusCamera(true);
+            showBoom(lc);
+            pigEl.hidden = true;
+            finish(game, {});
+            setButtons();
+        } else {
+            buildCols();
+            placePigAt(game.step, false);
+            pigEl.hidden = false;
+            focusCamera(false);
+            if (p.saved) { flashSaved(); saveSound(); }
+            G.say(p.saved ? 'Удача спасла свинку! ' + liveHint(false) : liveHint(false), p.saved ? 'good' : '');
+            setButtons();
         }
     }
 
     async function cash() {
         if (!live() || busy || game.step < 1) return;
         G.wake();
-        var prevGame = game, id = game.id, seq = ++actionSeq;
+        var id = game.id, seq = ++actionSeq;
         busy = true;
         setButtons();
         try {
@@ -416,147 +490,140 @@
             if (seq !== actionSeq) return;
             if (!res || !res.status) throw new Error((res && res.error) || 'Не получилось забрать выигрыш');
             G.setBalance(res.balance);
-            var wasSaves = prevGame.saves || 0;
             if (res.status === 'live') {
                 game = res;
-                buildCols();
-                placePigAt(res.step || 0, false);
+                busy = false; shownCol = game.step;
+                updateBoardClasses();
+                setButtons();
+                G.say(liveHint(false), '');
+                return;
+            }
+            game = res;
+            busy = false; pending = null;
+            pigEl.classList.remove('waiting');
+            shownCol = res.step || 0;
+            buildCols();
+            if (res.status === 'paid') {
+                placePigAt(res.step, false);
                 pigEl.hidden = false;
                 focusCamera(true);
-                var saved = (res.saves || 0) > wasSaves;
-                if (saved) { flashSaved(); saveSound(); }
-                G.say(liveHint(saved), saved ? 'good' : '');
-                busy = false; lockUntil = 0; setButtons();
-            } else {
-                game = res;
-                buildCols();
-                var lc = res.status === 'paid' ? res.step : (res.lostAt || res.step || 1);
-                placePigAt(res.status === 'paid' ? res.step : lc, false);
-                focusCamera(true);
-                if (res.status === 'lost') {
-                    pigEl.hidden = false;
-                    showBoom(lc);
-                    pigEl.hidden = true;
-                }
                 finish(res, {});
-                busy = false; lockUntil = 0; setButtons();
+            } else {
+                var lc = res.lostAt || res.step || 1;
+                placePigAt(lc, false);
+                pigEl.hidden = false;
+                focusCamera(true);
+                showBoom(lc);
+                pigEl.hidden = true;
+                finish(res, {});
             }
+            setButtons();
         } catch (e) {
             if (seq !== actionSeq) return;
-            busy = false; lockUntil = 0;
+            busy = false;
             setButtons();
             G.say(errText(e), 'bad');
         }
     }
 
-    // A cart has reached the well the pig is standing on: ask the server (it handles luck).
-    async function settle() {
-        if (!live() || busy || !game.step) return;
-        var seq = actionSeq, id = game.id;
-        settling = true; busy = true; lastSettleTry = now();
-        setButtons();
-        try {
-            var res = await G.sure({ action: 'status', id: id });
-            settling = false;
-            if (seq !== actionSeq) return;
-            if (!res || !res.status) throw new Error('status');
-            G.setBalance(res.balance);
-            if (res.status === 'live') {
-                var saved = (res.saves || 0) > (game.saves || 0);
-                game = res;
-                if (saved) {
-                    flashSaved(); saveSound();
-                    G.say(liveHint(true), 'good');
-                }
-                busy = false; lockUntil = 0; setButtons();
-            } else {
-                game = res;
-                buildCols();
-                var lc = game.lostAt || game.step || 1;
-                placePigAt(lc, false);
-                pigEl.hidden = false;
-                focusCamera(true);
-                if (res.status === 'lost') {
-                    showBoom(lc);
-                    pigEl.hidden = true;
-                }
-                finish(res, {});
-                busy = false; lockUntil = 0; setButtons();
-            }
-        } catch (e) {
-            settling = false;
-            if (seq !== actionSeq) return;
-            busy = false;
-            setButtons();
+    // ---------- rhythm: beat indicator, carts, danger ring ----------
+    function updateBeat(t) {
+        if (!beatEl) return;
+        var tk = tickMs(), ph = ((t % tk) + tk) % tk;
+        var on = ph < winMs();
+        if (on !== lastBeatOn) {
+            lastBeatOn = on;
+            beatEl.classList.toggle('on', on);
+            if (beatTxt) beatTxt.textContent = on ? 'ХОД' : 'ЖДЁМ ОКНО';
         }
+        if (beatBar) beatBar.style.width = (Math.round(Math.max(0, Math.min(1, ph / tk)) * 1000) / 10) + '%';
     }
 
-    // ---------- continuous cart animation & deadline checks ----------
-    function visiblePass(c, t, first, per, hit, travel) {
-        var k0 = Math.floor((t - first) / per), k, p;
-        for (k = k0 - 1; k <= k0 + 1; k++) {
-            p = first + k * per;
-            if (t >= p - hit - travel && t <= p + hit) return p;
+    function sceneInfo() {
+        if (live()) {
+            return { seed: game.seed >>> 0, raid: game.raid, offMax: game.offMax || OFF_MAX, travel: game.travel || TRAVEL, blocked: blockCol() };
         }
-        return null;
+        var m = modeOf((game && game.param) || mode);
+        return { seed: ambientSeed, raid: m.raid, offMax: OFF_MAX, travel: m.travel || TRAVEL, blocked: blockCol() };
     }
 
-    function cartPlacement(p, t, hit, travel) {
-        var A = p - hit, laneH = geo.laneH, cartH = geo.cartH || 29, hatchH = geo.hatchH || 53;
-        var arriveY = laneH - cartH * 0.35, exitY = laneH + hatchH * 0.45, y, op = 1;
-        if (t <= A) {
-            var u = Math.max(0, Math.min(1, (t - (A - travel)) / Math.max(1, travel)));
-            y = -cartH + u * (arriveY + cartH);
-        } else {
-            var v = Math.max(0, Math.min(1, (t - A) / Math.max(1, 2 * hit)));
-            y = arriveY + v * (exitY - arriveY);
-            if (v > 0.78) op = Math.max(0, 1 - (v - 0.78) / 0.22 * 0.9);
+    function setCart(ref, vis, y, op, scale) {
+        if (!vis) {
+            if (ref.shown) { ref.cart.style.visibility = 'hidden'; ref.shown = false; }
+            return;
         }
-        return { y: y, o: op };
+        ref.cart.style.transform = 'translate3d(0,' + (Math.round(y * 10) / 10) + 'px,0)' +
+            (scale && scale < 0.999 ? ' scale(' + (Math.round(scale * 100) / 100) + ')' : '');
+        ref.cart.style.opacity = op >= 0.999 ? '' : String(Math.max(0, Math.round(op * 100) / 100));
+        if (!ref.shown) { ref.cart.style.visibility = 'visible'; ref.shown = true; }
     }
+
+    function burst(x) { x = Math.max(0, Math.min(1, x)); return 1 - (1 - x) * (1 - x); }
 
     function updateCarts(t) {
-        var isLive = live(), m = isLive ? null : modeOf(game ? game.param : mode);
+        if (!cartRefs.length) return;
+        var tk = tickMs(), w = winMs(), k = Math.floor(t / tk), ph = t - k * tk;
+        var info = sceneInfo();
+        var laneH = geo.laneH, cartH = geo.cartH || 29, hatchH = geo.hatchH || 53;
+        var travel = info.travel, linger = LINGER;
+        var arriveY = laneH - cartH * 0.35, exitY = laneH + hatchH * 0.6;
+        var killer = pending && pending.lost ? pending : null;
+        var hitAt = killer && killer.hop ? killer.at + killer.land : 0;
         for (var i = 0; i < cartRefs.length; i++) {
-            var ref = cartRefs[i], c = i + 1, p, hit, travel;
-            if (isLive) {
-                hit = game.hit; travel = game.travel;
-                p = visiblePass(c, t, game.first[c - 1], game.period, hit, travel);
-            } else {
-                hit = m.hit; travel = m.travel;
-                var first = ambientEpoch + ((c * 977 + 311) % m.period);
-                p = visiblePass(c, t, first, m.period, hit, travel);
-            }
-            if (p == null) {
-                if (ref.shown) { ref.cart.style.visibility = 'hidden'; ref.shown = false; }
+            var ref = cartRefs[i], c = i + 1;
+            if (killer && c === killer.col) {
+                // The cart that kills the pig is timed to slam the platform exactly at landing.
+                var uk = killer.hop ? t - (hitAt - travel) : -1;
+                if (uk >= 0 && uk <= travel + linger) {
+                    if (uk <= travel) {
+                        setCart(ref, true, -cartH + (arriveY + cartH) * burst(uk / travel), 1, 0.72 + 0.28 * Math.min(1, uk / 25));
+                    } else {
+                        var vk = Math.min(1, (uk - travel) / linger);
+                        setCart(ref, true, arriveY + vk * (exitY - arriveY) * 0.5, 1 - vk, 1);
+                    }
+                } else setCart(ref, false);
                 continue;
             }
-            var pl = cartPlacement(p, t, hit, travel);
-            ref.cart.style.transform = 'translate3d(0,' + (Math.round(pl.y * 10) / 10) + 'px,0)';
-            ref.cart.style.opacity = pl.o >= 0.999 ? '' : String(pl.o);
-            if (!ref.shown) { ref.cart.style.visibility = 'visible'; ref.shown = true; }
+            if (ph >= w || c === info.blocked || !raidAt(info.seed, c, k, info.raid)) { setCart(ref, false); continue; }
+            var s = k * tk + offAt(info.seed, c, k, info.offMax);
+            var u = t - s;
+            if (u < 0 || u > travel + linger) { setCart(ref, false); continue; }
+            if (u <= travel) {
+                // Sharp burst out of the pipe: fast at the start, pops in over ~25 ms.
+                setCart(ref, true, -cartH + (arriveY + cartH) * burst(u / travel), 1, 0.72 + 0.28 * Math.min(1, u / 25));
+            } else {
+                var v = Math.min(1, (u - travel) / linger);
+                setCart(ref, true, arriveY + v * (exitY - arriveY), 1 - v, 1);
+            }
         }
     }
 
+    // Next lane's ring turns red while that lane is raided in the current window.
     function updateDanger(t) {
-        if (!live()) return;
-        var next = game.step + 1;
-        if (next > game.max) return;
-        var node = nodeByCol[next];
-        if (!node) return;
-        var first = game.first[next - 1];
-        var pass = first + Math.ceil((t - game.hit - first) / game.period) * game.period;
-        var danger = pass - game.hit < t + game.land;
-        if (node.classList.contains('danger') !== danger) node.classList.toggle('danger', danger);
+        if (!nodeByCol[1]) return;
+        var dangerCol = 0;
+        if (live() && !pending) {
+            var next = shownCol + 1;
+            if (next <= game.max) {
+                var tk = tickMs(), k = Math.floor(t / tk), ph = t - k * tk;
+                if (ph < winMs() && next !== blockCol() && raidAt(game.seed, next, k, game.raid)) dangerCol = next;
+            }
+        }
+        for (var i = 0; i < cartRefs.length; i++) {
+            var nd = nodeByCol[i + 1];
+            if (!nd) continue;
+            var d = i + 1 === dangerCol;
+            if (nd.classList.contains('danger') !== d) nd.classList.toggle('danger', d);
+        }
     }
 
     var raf = window.requestAnimationFrame || function (fn) { return setTimeout(function () { fn(Date.now()); }, 40); };
     function frame() {
         var t = now();
         try {
+            updateBeat(t);
             updateCarts(t);
             updateDanger(t);
-            if (live() && !busy && !settling && game.step > 0 && t >= game.dangerAt + 22 && t - lastSettleTry >= 350) settle();
         } catch (e) { /* keep the animation loop alive */ }
         raf(frame);
     }
@@ -566,20 +633,22 @@
         if (!nodeByCol[1]) return;
         measure();
         if (busy) return; // don't snap the pig while a jump/action is animating
-        if (live()) {
-            placePigAt(game.step || 0, false);
+        if (live() || (game && game.status === 'paid')) {
+            var c = game.step || 0;
+            shownCol = c;
+            placePigAt(c, false);
             pigEl.hidden = false;
-            focusCamera(true);
-        } else if (game && game.status === 'paid') {
-            placePigAt(game.step, false);
             focusCamera(true);
         } else if (game && game.status === 'lost') {
             focusCamera(true);
         } else {
+            shownCol = 0;
             placePigAt(0, false);
             pigEl.hidden = false;
             focusCamera(true);
         }
+        lastBlockCol = -1;
+        applyBlock();
     }
     window.addEventListener('resize', function () {
         clearTimeout(resizeT);
@@ -603,14 +672,14 @@
     document.addEventListener('pointerdown', function (e) {
         if (e.pointerType && e.pointerType !== 'mouse') return;
         if (e.button && e.button !== 0) return;
-        if (!live() || busy || now() < lockUntil) return;
+        if (!live() || busy) return;
         if (ignoredTarget(e.target)) return;
         mouseJumpAt = now();
         jump();
     });
     document.addEventListener('click', function (e) {
         if (now() - mouseJumpAt < 550) { mouseJumpAt = 0; return; }
-        if (!live() || busy || now() < lockUntil) return;
+        if (!live() || busy) return;
         if (ignoredTarget(e.target)) return;
         jump();
     });
@@ -618,12 +687,9 @@
         if (e.code !== 'Space' && e.key !== ' ' && e.key !== 'Spacebar') return;
         if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
         if (ignoredTarget(e.target)) return;
-        if (!live() || busy || now() < lockUntil) return;
+        if (!live() || busy) return;
         e.preventDefault();
         jump();
-    });
-    document.addEventListener('visibilitychange', function () {
-        if (!document.hidden) lastSettleTry = 0;
     });
 
     if (modeBox) modeBox.addEventListener('click', function (e) {
@@ -647,13 +713,14 @@
         game = C.current;
         if (modes[game.param]) mode = +game.param;
         if (G.input) G.input.value = game.bet;
+        shownCol = game.step || 0;
         buildCols();
         placePigAt(game.step || 0, false);
         pigEl.hidden = false;
         focusCamera(true);
         G.say(liveHint(false), '');
     } else {
-        game = null;
+        game = null; shownCol = 0;
         buildCols();
         placePigAt(0, false);
         focusCamera(true);

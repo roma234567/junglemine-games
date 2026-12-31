@@ -9,9 +9,9 @@
     <link rel="stylesheet" href="../assets/css/fonts.css?v=259dbdf556">
     <link rel="stylesheet" href="../assets/css/style.css?v=b70c50d4ee">
     <link rel="stylesheet" href="../assets/css/wheel.css?v=d136e1f4a8">
-    <link rel="stylesheet" href="../assets/css/games.css?v=ab3f3883d6">
+    <link rel="stylesheet" href="../assets/css/games.css?v=8b2f7a9df9">
     <link rel="stylesheet" href="../assets/css/clone.css?v=cbd0af9c49">
-    <script src="../assets/js/local-api.js?v=b0e4d5c57f"></script>
+    <script src="../assets/js/local-api.js?v=993304583b"></script>
     <script src="../assets/js/cloud.js?v=d1d698fdc5"></script>
 </head>
 <body>
@@ -26,7 +26,7 @@
     <div class="wh-top">
         <div>
             <h1>Свинка</h1>
-            <p>Свинка прыгает с колодца на колодец, а по полосам едут вагонетки с ТНТ. Тапните в любом месте, чтобы прыгнуть, или заберите выигрыш.</p>
+            <p>Свинка прыгает с колодца на колодец, а по полосам случайно выскакивают вагонетки с ТНТ. Каждые 0,5 с открывается окно ХОД: вагонетки едут, свинка может прыгнуть; в паузе тап ждёт следующего окна. На платформе свинка ставит блок — её полоса безопасна.</p>
         </div>
     </div>
     <nav class="gm-tabs" aria-label="Игры">
@@ -41,6 +41,7 @@
     <div class="wh-grid pg-grid">
         <section class="wh-card wh-stage pg-stage" id="pgStage">
             <button type="button" class="wh-sound" id="whSound" aria-pressed="true" aria-label="Звук" title="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path class="on" d="M16 8.5a5 5 0 0 1 0 7M18.7 6a9 9 0 0 1 0 12"/><path class="off" d="M16.5 9.5l5 5m0-5l-5 5"/></svg></button>
+            <div class="pg-beat" id="pgBeat" aria-hidden="true"><b id="pgBeatTxt">ХОД</b><span><i id="pgBeatBar"></i></span></div>
             <div class="pg-viewport" id="pgViewport" aria-label="Поле Свинки">
                 <div class="pg-world" id="pgWorld">
                     <div class="pg-cols" id="pgCols"></div>
@@ -67,7 +68,7 @@
                     <button type="button" data-mode="4" aria-pressed="false">Хардкор</button>
                 </div>
                 <button type="button" class="wh-go" id="whGo">Играть за <span id="whCost">250</span></button>
-                <p class="pg-tip" id="pgTip">Тап в любом месте — прыжок, «Забрать» — выплата. Дойдёте до последнего колодца — выигрыш придёт сам.</p>
+                <p class="pg-tip" id="pgTip">Каждые 0,5 с — окно ХОД на 0,3 с: вагонетки выскакивают на случайные полосы, свинка может прыгнуть. Тап в паузе ждёт следующего окна. На платформе свинка ставит блок — по её полосе вагонетки не едут. «Забрать» — выплата, последний колодец платит сам.</p>
             </section>
             <section class="wh-card wh-last" id="whLast" hidden>
                 <b class="wh-label">Ваши последние игры</b>
@@ -78,7 +79,7 @@
 
     <script>window.JMGame = {"game":"pig","min":250,"max":null,"csrf":null,"alive":true};</script>
     <script src="../assets/js/games.js?v=edc44eea5d" defer></script>
-    <script src="../assets/js/pig.js?v=9745b73ff6" defer></script>
+    <script src="../assets/js/pig.js?v=f4e821c7c6" defer></script>
 </main>
 </body>
 </html>
