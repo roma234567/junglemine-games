@@ -41,6 +41,24 @@
     };
     var MINES_CELLS = [5, 5, 6, 7];
 
+    // Pig ("Свинка"): jars/wells on a road with TNT minecarts. Multipliers (hundredths);
+    // "Тяжёлая" matches the real RubUP screenshot exactly, other modes are clone tuning.
+    var PIG_MODES = {
+        1: { name: 'Лёгкая', period: 4600, travel: 1900, hit: 240, land: 480,
+            mult: [108, 116, 125, 135, 146, 158, 171, 185, 201, 218, 237, 257, 279, 303, 330, 359] },
+        2: { name: 'Средняя', period: 3800, travel: 1600, hit: 210, land: 430,
+            mult: [112, 126, 142, 160, 180, 203, 229, 258, 291, 328, 370, 418, 472, 533, 602] },
+        3: { name: 'Тяжелая', period: 3100, travel: 1350, hit: 190, land: 400,
+            mult: [119, 147, 184, 232, 297, 384, 505, 673, 913, 1265, 1792, 2607, 3911, 6084] },
+        4: { name: 'Хардкор', period: 2500, travel: 1100, hit: 170, land: 360,
+            mult: [140, 200, 290, 420, 610, 890, 1300, 1900, 2800, 4100, 6100, 9200] }
+    };
+    var PIG_FIRST_BASE = 1400;   // first cart passes lane 1 at created + 1400..1799 ms
+    var PIG_FIRST_STEP = 520;    // each next lane's first cart is 520 ms later
+    var PIG_FIRST_JITTER = 400;
+    var PIG_LUCK_DODGE = 0.35;   // chance per luck attempt to dodge a TNT minecart
+    var PIG_JUMP_CD = 300;       // ms between jumps (server-side anti-spam / jump animation)
+
     // Crash: fitted distribution (n=351): P(crash=1.00)=h, tail (1-h)*c^-alpha, cap x25
     var CRASH_H = 0.01425;
     var CRASH_ALPHA = 1.1292;
@@ -149,10 +167,11 @@
             balance: INITIAL_BALANCE,
             luck: 0,
             nextId: 10000 + (Math.floor(now / 1000) % 90000) * 10,
-            hist: { wheel: [], plinko: [], slots: [], mines: [], crash: [], race: [] },
+            hist: { wheel: [], plinko: [], slots: [], mines: [], crash: [], race: [], pig: [] },
             instant: {},
             wheelSpins: {},
             mines: null,
+            pig: null,
             crashQueue: null,
             crashBets: {},
             crashSched: null,
@@ -183,7 +202,7 @@
         if (!isFinite(s.luck)) s.luck = 0;
         s.nextId = Math.max(1, Math.floor(+s.nextId || d.nextId));
         s.hist = s.hist && typeof s.hist === 'object' ? s.hist : {};
-        var hk = ['wheel', 'plinko', 'slots', 'mines', 'crash', 'race'];
+        var hk = ['wheel', 'plinko', 'slots', 'mines', 'crash', 'race', 'pig'];
         for (var i = 0; i < hk.length; i++) if (!Array.isArray(s.hist[hk[i]])) s.hist[hk[i]] = [];
         if (!s.instant || typeof s.instant !== 'object') s.instant = {};
         if (!s.wheelSpins || typeof s.wheelSpins !== 'object') s.wheelSpins = {};
@@ -191,6 +210,7 @@
         if (!s.raceBets || typeof s.raceBets !== 'object') s.raceBets = {};
         if (!s.crashSched || !Array.isArray(s.crashSched.rounds)) s.crashSched = null;
         if (s.mines && typeof s.mines !== 'object') s.mines = null;
+        if (s.pig && typeof s.pig !== 'object') s.pig = null;
         if (s.crashQueue && typeof s.crashQueue !== 'object') s.crashQueue = null;
         if (!s.raceEpoch) s.raceEpoch = 0;
         if (!s.raceBaseId) s.raceBaseId = 0;
@@ -665,6 +685,175 @@
         finishMines(s, m, m.mult[m.picks.length - 1]);
         save(s);
         return minesView(m, s);
+    }
+
+    // ---------- Pig ("Свинка") ----------
+    // Pig stands on a well; a tap jumps to the next well. TNT minecarts drive down every
+    // lane. The backend knows each lane's cart schedule: landing into a cart (or staying
+    // on a well until the lane's next cart arrives) blows the pig up and loses the bet.
+    function pigMode(param) { return PIG_MODES[param] || PIG_MODES[3]; }
+
+    function pigJitter(seed, c) {
+        return hash32((seed ^ Math.imul(c, 0x9e3779b1)) >>> 0) % PIG_FIRST_JITTER;
+    }
+    function pigFirstPass(g, c) {
+        return g.created + PIG_FIRST_BASE + (c - 1) * PIG_FIRST_STEP + pigJitter(g.seed, c);
+    }
+    // First cart passage on lane c whose hit zone has not fully passed before time t.
+    // Passages repeat every period in both directions: a lane may already have had carts
+    // before the game started, so there is no "all lanes are free at the start" exploit.
+    function pigNextPass(g, c, t) {
+        var phase = pigFirstPass(g, c), from = t - g.hit;
+        return phase + Math.ceil((from - phase) / g.period) * g.period;
+    }
+    // Luck: extra dodge attempts at 35% each (extra = attempts - 1 from the usual
+    // 1 + floor(luck/100), fractional part adds one attempt with its probability).
+    function pigLuckSave(s, fracRoll) {
+        var l = luckOf(s);
+        if (l <= 0) return false;
+        var extra = luckAttempts(l, fracRoll == null ? Math.random() : fracRoll) - 1;
+        for (var i = 0; i < extra; i++) if (Math.random() < PIG_LUCK_DODGE) return true;
+        return false;
+    }
+
+    function pigView(g, s) {
+        var first = [], c;
+        for (c = 1; c <= g.max; c++) first.push(pigFirstPass(g, c));
+        var v = {
+            id: g.id, status: g.status, bet: g.bet, param: g.param, mode: g.param,
+            modeName: pigMode(g.param).name, step: g.step, max: g.max, mult: g.mult.slice(),
+            balance: s.balance, created: g.created, period: g.period, travel: g.travel,
+            hit: g.hit, land: g.land, first: first, landedAt: g.landedAt, dangerAt: g.dangerAt,
+            nextJumpAt: g.nextJumpAt || 0, saves: g.saves || 0, lastSaveAt: g.lastSaveAt || 0
+        };
+        if (g.status === 'live') {
+            v.multiplier = g.step ? g.mult[g.step - 1] : 0;
+            v.potential = g.step ? Math.floor(g.bet * g.mult[g.step - 1] / 100) : 0;
+            v.payout = 0;
+        } else {
+            v.multiplier = g.multiplier;
+            v.payout = g.payout;
+            v.lostAt = g.lostAt || 0;
+            v.finishedAt = g.finishedAt || 0;
+        }
+        return v;
+    }
+
+    function pigFinish(s, g, mult, now) {
+        g.multiplier = mult;
+        g.payout = Math.floor(g.bet * mult / 100);
+        s.balance += g.payout;
+        g.status = 'paid';
+        g.finishedAt = now;
+        recordPlay(s, 'pig', mult, g.payout, g.bet);
+    }
+
+    function pigLose(s, g, now, at) {
+        g.status = 'lost';
+        g.multiplier = 0;
+        g.payout = 0;
+        g.lostAt = at || g.step || 1;
+        g.finishedAt = now;
+        recordPlay(s, 'pig', 0, 0, g.bet);
+    }
+
+    // Settles a missed cart on the pig's current well (if the lane's hit time arrived).
+    // Returns true when the state changed (saved by luck or lost).
+    function pigSettle(s, g, now) {
+        if (!g || g.status !== 'live' || !g.step) return false;
+        var changed = false, guard = 0;
+        while (now >= g.dangerAt && guard++ < 400) {
+            if (pigLuckSave(s)) {
+                g.saves = (g.saves || 0) + 1;
+                g.lastSaveAt = now;
+                g.dangerAt += g.period;
+                changed = true;
+            } else {
+                pigLose(s, g, now, g.step);
+                return true;
+            }
+        }
+        if (now >= g.dangerAt) {
+            var skip = Math.floor((now - g.dangerAt) / g.period) + 1;
+            g.dangerAt += skip * g.period;
+            g.saves = (g.saves || 0) + skip;
+            g.lastSaveAt = now;
+            changed = true;
+        }
+        return changed;
+    }
+
+    function pigBet(s, p, now) {
+        var raw = (p.param == null || p.param === '') ? 3 : p.param;
+        var param = intOf(raw);
+        if (!(param >= 1 && param <= 4)) return { error: 'Неверная сложность' };
+        var bet = intOf(p.bet);
+        var err = betError(bet);
+        if (err) return { error: err };
+        // Idempotent: an unfinished game is returned instead of starting a new one.
+        if (s.pig && s.pig.status === 'live') return pigView(s.pig, s);
+        if (s.balance < bet) return { error: 'Не хватает сапфиров' };
+        var mode = PIG_MODES[param], id = newId(s), created = Math.round(now);
+        s.balance -= bet;
+        creditBetFee(s);
+        var seed = hash32((Math.imul(id, 2654435761) ^ (created & 0x7fffffff)) >>> 0);
+        s.pig = {
+            id: id, bet: bet, param: param, status: 'live', step: 0, max: mode.mult.length,
+            mult: mode.mult.slice(), period: mode.period, travel: mode.travel, hit: mode.hit, land: mode.land,
+            created: created, seed: seed, landedAt: 0, dangerAt: 0, nextJumpAt: 0,
+            saves: 0, lastSaveAt: 0, lostAt: 0, multiplier: null, payout: 0
+        };
+        save(s);
+        return pigView(s.pig, s);
+    }
+
+    function pigStatus(s, id, now) {
+        var g = s.pig;
+        if (!g || String(g.id) !== String(id)) return { error: 'Игра не найдена' };
+        if (pigSettle(s, g, now)) save(s);
+        return pigView(g, s);
+    }
+
+    function pigJump(s, p, now) {
+        var g = s.pig;
+        if (!g || String(g.id) !== String(p.id)) return { error: 'Игра не найдена' };
+        if (g.status !== 'live') return pigView(g, s);
+        // If the cart has already reached the current well, the pig is gone before the jump.
+        if (pigSettle(s, g, now)) { save(s); return pigView(g, s); }
+        if (now < (g.nextJumpAt || 0)) return pigView(g, s); // jump animation still in progress
+        var next = g.step + 1;
+        if (next > g.max) { pigFinish(s, g, g.mult[g.max - 1], now); save(s); return pigView(g, s); }
+        var pass = pigNextPass(g, next, now);
+        if (pass < now + g.hit + g.land) {
+            // Landing under (or right in front of) a TNT minecart: only luck can save the pig.
+            if (pigLuckSave(s)) {
+                g.saves = (g.saves || 0) + 1;
+                g.lastSaveAt = now;
+                pass += g.period;
+            } else {
+                pigLose(s, g, now, next);
+                save(s);
+                return pigView(g, s);
+            }
+        }
+        g.step = next;
+        g.landedAt = now;
+        g.dangerAt = pass - g.hit;
+        g.nextJumpAt = now + PIG_JUMP_CD;
+        if (g.step >= g.max) pigFinish(s, g, g.mult[g.max - 1], now);
+        save(s);
+        return pigView(g, s);
+    }
+
+    function pigCash(s, p, now) {
+        var g = s.pig;
+        if (!g || String(g.id) !== String(p.id)) return { error: 'Игра не найдена' };
+        if (g.status !== 'live') return pigView(g, s);
+        if (pigSettle(s, g, now)) { save(s); return pigView(g, s); }
+        if (!g.step) return pigView(g, s); // nothing to cash out before the first jump
+        pigFinish(s, g, g.mult[g.step - 1], now);
+        save(s);
+        return pigView(g, s);
     }
 
     // ---------- Crash ----------
@@ -1177,17 +1366,21 @@
         if (action === 'status') {
             if (game === 'plinko' || game === 'slots') return instantStatus(s, game, p.id);
             if (game === 'mines') return minesStatus(s, p.id);
+            if (game === 'pig') return pigStatus(s, p.id, now);
             return { error: 'Неизвестное действие' };
         }
         if (action === 'bet') {
             if (game === 'plinko' || game === 'slots') return placeInstant(s, game, p, now);
             if (game === 'mines') return minesBet(s, p, now);
+            if (game === 'pig') return pigBet(s, p, now);
             if (game === 'crash') return placeCrashBet(s, p, now);
             if (game === 'race') return placeRaceBet(s, p, now);
             return { error: 'Неизвестная игра' };
         }
         if (game === 'mines' && action === 'pick') return minesPick(s, p, now);
         if (game === 'mines' && action === 'cash') return minesCash(s, p, now);
+        if (game === 'pig' && action === 'jump') return pigJump(s, p, now);
+        if (game === 'pig' && action === 'cash') return pigCash(s, p, now);
         if (game === 'crash' && action === 'cash') return crashCash(s, p, now);
         return { error: 'Неизвестное действие' };
     }
@@ -1283,6 +1476,17 @@
                         if (s.mines && s.mines.status === 'live') {
                             v.current = minesView(s.mines, s);
                             v.count = s.mines.param;
+                        } else {
+                            v.current = null;
+                        }
+                    }
+                    if (v.game === 'pig') {
+                        var sp = load();
+                        v.modes = PIG_MODES;
+                        if (sp.pig && sp.pig.status === 'live') {
+                            v.current = pigView(sp.pig, sp);
+                            v.param = sp.pig.param;
+                            v.bet = sp.pig.bet;
                         } else {
                             v.current = null;
                         }
@@ -1740,6 +1944,10 @@
         raceOutcome: raceOutcome,
         raceOutcomeFor: raceOutcomeFor,
         raceVisible: raceVisible,
+        pigFirstPass: pigFirstPass,
+        pigNextPass: pigNextPass,
+        pigLuckSave: pigLuckSave,
+        pigView: pigView,
         luckOf: luckOf,
         luckAttempts: luckAttempts,
         creditScore: creditScore,
@@ -1756,6 +1964,8 @@
             SLOT_CHANCE: SLOT_CHANCE, SLOT_PAIR: SLOT_PAIR, SLOT_TRIPLE: SLOT_TRIPLE, MINES_MULT: MINES_MULT,
             MINES_CELLS: MINES_CELLS, CRASH_H: CRASH_H, CRASH_ALPHA: CRASH_ALPHA, CRASH_SEED_HIST: CRASH_SEED_HIST,
             CRASH_GAP: CRASH_GAP, CRASH_OVER: CRASH_OVER, RACE_BETA: RACE_BETA, RACE_CYCLE: RACE_CYCLE, RACE_RUN: RACE_RUN, RACE_OVER: RACE_OVER,
+            PIG_MODES: PIG_MODES, PIG_FIRST_BASE: PIG_FIRST_BASE, PIG_FIRST_STEP: PIG_FIRST_STEP, PIG_FIRST_JITTER: PIG_FIRST_JITTER,
+            PIG_LUCK_DODGE: PIG_LUCK_DODGE, PIG_JUMP_CD: PIG_JUMP_CD,
             LUCK_MAX: LUCK_MAX, MIN_BET: MIN_BET, MAX_BET: MAX_BET
         }
     };
